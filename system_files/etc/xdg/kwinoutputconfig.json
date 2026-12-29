@@ -1,0 +1,30 @@
+[
+  {
+    "data": [
+      {
+        "allowSdrSoftwareBrightness": false,
+        "autoRotation": "Always",
+        "brightness": 1,
+        "colorPowerTradeoff": "PreferAccuracy",
+        "colorProfileSource": "EDID",
+        "connectorName": "DSI-1",
+        "highDynamicRange": false,
+        "iccProfilePath": "",
+        "mode": {
+          "height": 2560,
+          "refreshRate": 120000,
+          "width": 1600
+        },
+        "overscan": 0,
+        "rgbRange": "Automatic",
+        "scale": 1.75,
+        "sdrBrightness": 200,
+        "sdrGamutWideness": 0,
+        "transform": "Rotated270",
+        "vrrPolicy": "Automatic",
+        "wideColorGamut": false
+      }
+    ],
+    "name": "outputs"
+  }
+]

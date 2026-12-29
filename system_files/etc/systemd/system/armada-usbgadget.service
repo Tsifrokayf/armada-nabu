@@ -1,0 +1,12 @@
+[Unit]
+Description=USB-C CDC ECM Ethernet Gadget (192.168.42.1) for host SSH access
+After=systemd-udevd.service network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/armada/armada-usbgadget up
+ExecStop=/usr/libexec/armada/armada-usbgadget down
+
+[Install]
+WantedBy=multi-user.target

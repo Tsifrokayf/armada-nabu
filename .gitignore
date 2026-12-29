@@ -1,0 +1,8 @@
+build/
+output/
+*.img
+*.img.zst
+*.img.zst.part.*
+*.tar.gz
+*.efi
+__pycache__/

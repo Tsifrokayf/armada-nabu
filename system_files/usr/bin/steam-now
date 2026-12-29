@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Launch Steam in Game Mode; fall back to offline mode if Steam CDN is unreachable
+set -u
+if curl -m 3 -sI https://store.steampowered.com >/dev/null 2>&1; then
+    exec /usr/bin/steam -steamdeck "$@"
+else
+    logger -t steam-now "Steam CDN unreachable; starting offline"
+    exec /usr/bin/steam -steamdeck -offline "$@"
+fi

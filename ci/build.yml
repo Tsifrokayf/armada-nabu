@@ -1,0 +1,149 @@
+name: Build Armada OS for Xiaomi Pad 5 (nabu)
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Publish Dual-Boot release artifacts to GitHub Releases"
+        type: boolean
+        default: true
+      release_tag:
+        description: "Release tag name"
+        type: string
+        default: "v0.1.0-alpha"
+      base_image:
+        description: "Upstream Armada OS base container"
+        type: string
+        default: "ghcr.io/armada-os/armada:testing"
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  build-kernel:
+    name: Build improved Linux 7.4 kernel (nabu-armada)
+    runs-on: ubuntu-24.04-arm
+    outputs:
+      kernel_release: ${{ steps.kbuild.outputs.kernel_release }}
+    steps:
+      - name: Checkout armada-nabu
+        uses: actions/checkout@v4
+
+      - name: Install kernel build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential cpio dwarves flex git kmod \
+            libelf-dev libncurses-dev libssl-dev lz4 python3 tar xz-utils zstd
+
+      - name: Build improved nabu 7.4 kernel
+        id: kbuild
+        run: |
+          chmod +x scripts/build-kernel.sh
+          ./scripts/build-kernel.sh "$PWD/build/kernel"
+          echo "kernel_release=$(cat build/kernel/kernel-release.txt)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload kernel payload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nabu-kernel-payload
+          path: |
+            build/kernel/nabu-kernel-payload.tar.gz
+            build/kernel/kernel-release.txt
+          retention-days: 7
+
+  build-armada-image:
+    name: Build Armada OS container & Dual-Boot images
+    needs: build-kernel
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Maximize disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL 2>/dev/null || true
+          df -h
+
+      - name: Checkout armada-nabu
+        uses: actions/checkout@v4
+
+      - name: Install image export dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            podman e2fsprogs dosfstools zstd curl git python3 openssl
+
+      - name: Download built kernel payload
+        uses: actions/download-artifact@v4
+        with:
+          name: nabu-kernel-payload
+          path: build/kernel
+
+      - name: Download Kumar-Jy/nabu-pkgs Fedora 45 RPMs (firmware, ALSA, sensors, VA-API)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p build/nabu-rpm-repo
+          gh release download fedora-7.4 \
+            --repo Kumar-Jy/nabu-pkgs \
+            --dir build/nabu-rpm-repo \
+            --clobber
+          if [ -f build/nabu-rpm-repo/repodata.tar.gz ]; then
+            tar -xzf build/nabu-rpm-repo/repodata.tar.gz -C build/nabu-rpm-repo
+            rm -f build/nabu-rpm-repo/repodata.tar.gz
+          fi
+          ls -lh build/nabu-rpm-repo
+
+      - name: Clone Kumar-Jy/xiaomi-nabu-fedora (rEFInd + DBKP templates)
+        run: |
+          git clone --depth=1 https://github.com/Kumar-Jy/xiaomi-nabu-fedora.git build/xiaomi-nabu-fedora
+
+      - name: Build Armada-Nabu container image
+        run: |
+          sudo podman build \
+            --build-arg BASE_IMAGE="${{ inputs.base_image }}" \
+            -t localhost/armada-nabu:latest \
+            -f Containerfile .
+
+      - name: Export plain ext4 rootfs + UKI + rEFInd/DBKP bundle
+        run: |
+          chmod +x scripts/export-armada-nabu.sh scripts/flash-dualboot.sh
+          sudo ./scripts/export-armada-nabu.sh \
+            localhost/armada-nabu:latest \
+            "$PWD/output" \
+            "$PWD/build/xiaomi-nabu-fedora"
+          sudo chown -R "$(id -u):$(id -g)" output
+          cp -f scripts/flash-dualboot.sh output/flash-dualboot.sh
+          chmod +x output/flash-dualboot.sh
+
+      - name: Compress and split rootfs for GitHub Release (<1.9 GiB parts)
+        run: |
+          cd output
+          zstd -T0 -6 --rm armada-nabu-rootfs.img -o armada-nabu-rootfs.img.zst
+          SIZE=$(stat -c %s armada-nabu-rootfs.img.zst)
+          echo "Compressed rootfs size: $((SIZE / 1048576)) MiB"
+          if [ "$SIZE" -gt 1992294400 ]; then
+            split -b 1900M armada-nabu-rootfs.img.zst armada-nabu-rootfs.img.zst.part.
+            rm -f armada-nabu-rootfs.img.zst
+          fi
+          sha256sum armada-nabu-* flash-dualboot.sh > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          ls -lh
+
+      - name: Publish GitHub Release
+        if: ${{ inputs.publish_release }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag }}
+          name: "Armada OS for Xiaomi Pad 5 (nabu) — ${{ inputs.release_tag }}"
+          prerelease: true
+          body: |
+            ## Armada OS (SteamOS-like ARM64 Linux) for Xiaomi Pad 5 (`nabu`)
+
+            - **Base OS:** `${{ inputs.base_image }}` (Fedora 45 ARM64, Steam Game Mode, Gamescope, FEX-Emu, Proton, Mesa Turnip, KDE Plasma)
+            - **Kernel:** `${{ needs.build-kernel.outputs.kernel_release }}` (mainline Linux 7.4 from `Kumar-Jy/linux` + Armada `sched_ext`/FEX/gamepad config + 3.0 A SMB5 FCC & 3s PD ramp patch)
+            - **Fast Charging:** LN8000 2:1 direct charge + dynamic `armada-nabu-ppsd` USB-PD PPS controller (up to 33 W) + 3.0 A PMIC fallback + `charge_control_end_threshold`
+            - **Dual-Boot:** rEFInd + DBKP (`Armada OS` + `HyperOS 3 / Android`), preserves `userdata` and `vendor_boot_a`
+          files: |
+            output/armada-nabu-*
+            output/flash-dualboot.sh
+            output/SHA256SUMS.txt

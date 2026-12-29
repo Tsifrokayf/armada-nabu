@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Rebuild the Armada OS UKI for Xiaomi Pad 5 (nabu) using ukify + dracut initramfs.
+KVER="${1:-}"
+if [ -z "$KVER" ]; then
+    KVER=$(ls -1 /usr/lib/modules 2>/dev/null | sort -V | tail -n1 || true)
+fi
+[ -n "$KVER" ] || { echo "ERROR: no kernel version found in /usr/lib/modules" >&2; exit 1; }
+
+VMLINUZ="/usr/lib/modules/${KVER}/vmlinuz"
+[ -f "$VMLINUZ" ] || VMLINUZ="/boot/vmlinuz-${KVER}"
+[ -f "$VMLINUZ" ] || { echo "ERROR: vmlinuz not found for ${KVER}" >&2; exit 1; }
+
+INITRD="/boot/initramfs-${KVER}.img"
+dracut --force --no-hostonly --kver "$KVER" "$INITRD"
+
+DTB=""
+for candidate in \
+    "/usr/lib/modules/${KVER}/dtb/qcom/sm8150-xiaomi-nabu.dtb" \
+    "/boot/dtb-${KVER}/qcom/sm8150-xiaomi-nabu.dtb" \
+    "/boot/dtbs/${KVER}/qcom/sm8150-xiaomi-nabu.dtb"; do
+    if [ -f "$candidate" ]; then
+        DTB="$candidate"
+        break
+    fi
+done
+[ -n "$DTB" ] || { echo "ERROR: sm8150-xiaomi-nabu.dtb not found for ${KVER}" >&2; exit 1; }
+
+CMDLINE_FILE="/etc/kernel/cmdline"
+if [ ! -f "$CMDLINE_FILE" ]; then
+    mkdir -p /etc/kernel
+    printf 'root=PARTLABEL=linux rw rootwait systemd.gpt_auto=no fbcon=rotate:1 fw_devlink=permissive acpi=off mem_sleep_default=s2idle enforcing=0 quiet\n' > "$CMDLINE_FILE"
+fi
+CMDLINE=$(tr '\n' ' ' < "$CMDLINE_FILE" | sed 's/[[:space:]]\+/ /g; s/ $//')
+
+OUT_DIR="/boot/efi/EFI/armada"
+mkdir -p "$OUT_DIR"
+OUT_UKI="${OUT_DIR}/armada-nabu.efi"
+
+if [ -f "$OUT_UKI" ]; then
+    cp -f "$OUT_UKI" "${OUT_DIR}/armada-nabu-old.efi"
+fi
+
+ukify build \
+    --linux="$VMLINUZ" \
+    --initrd="$INITRD" \
+    --devicetree="$DTB" \
+    --cmdline="$CMDLINE" \
+    --output="$OUT_UKI"
+
+echo "Generated UKI: $OUT_UKI (kernel $KVER)"
