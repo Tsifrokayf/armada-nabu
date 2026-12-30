@@ -1,11 +1,11 @@
 #!/usr/bin/bash
 # Xiaomi Pad 5 (nabu / Adreno 640) Gamescope wrapper:
-# Enables the 32x4 coalesced rotated-composite Vulkan layer exclusively for
-# /usr/bin/gamescope and disables unnecessary SDR 3D-LUT color management.
+# Enables the 32x4 coalesced rotated-composite + true-sRGB Vulkan layer
+# exclusively for /usr/bin/gamescope (keeps exact sRGB gamma & contrast).
 for arg in "$@"; do
   if [[ "$arg" == "--help" || "$arg" == "-h" ]]; then
     exec /usr/bin/gamescope "$@"
   fi
 done
 export ARMADA_NABU_GS_OPT=1
-exec /usr/bin/gamescope --disable-color-management "$@"
+exec /usr/bin/gamescope "$@"

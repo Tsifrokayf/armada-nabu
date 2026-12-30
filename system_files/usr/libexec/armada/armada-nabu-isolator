@@ -25,7 +25,6 @@ import ctypes
 import json
 import os
 import signal
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -430,86 +429,6 @@ def reclaim_background_ram() -> None:
         write_text(reclaim_path, str(128 * 1024 * 1024))
 
 
-def find_gamescope_pid() -> int:
-    for entry in os.listdir("/proc"):
-        if not entry.isdigit():
-            continue
-        pid = int(entry)
-        comm = get_comm(pid)
-        if comm in ("gamescope", "gamescope-wl"):
-            if "/usr/bin/gamescope" in get_cmdline(pid):
-                return pid
-    return 0
-
-
-_GS_CM_HELPER = r"""
-import ctypes, sys
-try:
-    libx = ctypes.CDLL("libX11.so.6")
-except OSError:
-    sys.exit(0)
-libx.XOpenDisplay.argtypes = [ctypes.c_char_p]; libx.XOpenDisplay.restype = ctypes.c_void_p
-libx.XDefaultRootWindow.argtypes = [ctypes.c_void_p]; libx.XDefaultRootWindow.restype = ctypes.c_ulong
-libx.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]; libx.XInternAtom.restype = ctypes.c_ulong
-libx.XGetWindowProperty.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_long, ctypes.c_long, ctypes.c_int, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_void_p)]
-libx.XChangeProperty.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_int]
-libx.XFree.argtypes = [ctypes.c_void_p]
-libx.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
-libx.XCloseDisplay.argtypes = [ctypes.c_void_p]
-
-dpy = libx.XOpenDisplay(b":0")
-if not dpy:
-    sys.exit(2)
-root = libx.XDefaultRootWindow(dpy)
-
-def get_u32(name):
-    atom = libx.XInternAtom(dpy, name, 0)
-    rt = ctypes.c_ulong(); rf = ctypes.c_int(); ni = ctypes.c_ulong(); ba = ctypes.c_ulong(); prop = ctypes.c_void_p()
-    libx.XGetWindowProperty(dpy, root, atom, 0, 4, 0, 0, ctypes.byref(rt), ctypes.byref(rf), ctypes.byref(ni), ctypes.byref(ba), ctypes.byref(prop))
-    val = None
-    if rf.value == 32 and ni.value > 0 and prop.value:
-        val = ctypes.cast(prop, ctypes.POINTER(ctypes.c_uint32))[0]
-    if prop.value:
-        libx.XFree(prop)
-    return val
-
-# Respect user-enabled Night Mode or external HDR output
-night = get_u32(b"GAMESCOPE_COLOR_NIGHT_MODE")
-hdr = get_u32(b"GAMESCOPE_HDR_OUTPUT_FEEDBACK")
-if (night is not None and night != 0) or (hdr is not None and hdr != 0):
-    libx.XCloseDisplay(dpy)
-    print("respect-user-cm")
-    sys.exit(0)
-
-cur = get_u32(b"GAMESCOPE_COLOR_MANAGEMENT_DISABLE")
-if cur != 1:
-    atom = libx.XInternAtom(dpy, b"GAMESCOPE_COLOR_MANAGEMENT_DISABLE", 0)
-    v = ctypes.c_uint32(1)
-    libx.XChangeProperty(dpy, root, atom, 6, 32, 0, ctypes.byref(v), 1)
-    libx.XSync(dpy, 0)
-    print("applied")
-else:
-    print("already-set")
-libx.XCloseDisplay(dpy)
-"""
-
-
-def enforce_gamescope_fast_color() -> str:
-    """Ensure GAMESCOPE_COLOR_MANAGEMENT_DISABLE=1 on SDR panel unless Night Mode/HDR active."""
-    try:
-        res = subprocess.run(
-            ["python3", "-c", _GS_CM_HELPER],
-            user=1000,
-            group=1000,
-            capture_output=True,
-            text=True,
-            timeout=3,
-        )
-        return (res.stdout or "").strip() or f"rc={res.returncode}"
-    except Exception:
-        return "err"
-
-
 def write_status(mode: str, game_pids: set[int], labels: list[str], source: str, debounce_left: float) -> None:
     payload = {
         "mode": mode,
@@ -546,26 +465,12 @@ def main() -> int:
     last_game_seen = 0.0
     last_labels: list[str] = []
     last_source = "none"
-    last_gs_pid = 0
-    gs_cm_schedule: list[float] = []
 
     print("armada-nabu-isolator: started (Big+Prime 4-7 for games, LITTLE 0-3 for OS/UI/IRQ)", flush=True)
     write_status("NORMAL", set(), [], "none", 0.0)
 
     while running:
         now = time.monotonic()
-
-        # Detect Gamescope start/restart and enforce SDR fast color path once Steam settles
-        gs_pid = find_gamescope_pid()
-        if gs_pid and gs_pid != last_gs_pid:
-            last_gs_pid = gs_pid
-            gs_cm_schedule = [now + 4.0, now + 12.0, now + 25.0]
-        if gs_cm_schedule and now >= gs_cm_schedule[0]:
-            gs_cm_schedule.pop(0)
-            st = enforce_gamescope_fast_color()
-            if st == "applied":
-                print(f"armada-nabu-isolator: enforced GAMESCOPE_COLOR_MANAGEMENT_DISABLE=1 (pid={gs_pid})", flush=True)
-
         game_pids, labels, source = discover_games()
 
         if game_pids:
@@ -576,7 +481,6 @@ def main() -> int:
                 mode = "GAME"
                 print(f"armada-nabu-isolator: -> GAME mode ({', '.join(labels)} via {source})", flush=True)
                 reclaim_background_ram()
-                enforce_gamescope_fast_color()
             pin_game_pids(game_pids)
             offload_background_ui(game_pids)
             apply_game_hw_boost()

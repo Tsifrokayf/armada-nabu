@@ -1,8 +1,5 @@
 # Xiaomi Pad 5 (nabu / Adreno 640) Gamescope session performance drop-in:
 # Routes Gamescope through gamescope-nabu (32x4 coalesced rotated-composite
-# Vulkan layer + SDR color-management bypass) to cut compositor GPU overhead
-# from ~11.3 ms/frame down to ~0.8-2.0 ms/frame.
+# + true-sRGB fast-path Vulkan layer) to cut compositor GPU overhead by 4x-12x
+# while preserving exact sRGB gamma and contrast.
 export GAMESCOPE_BIN=/usr/libexec/armada/gamescope-nabu
-export STEAM_GAMESCOPE_COLOR_MANAGED=0
-export STEAM_GAMESCOPE_HDR_SUPPORTED=0
-export ENABLE_GAMESCOPE_HDR=0
