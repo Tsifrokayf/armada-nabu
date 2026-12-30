@@ -14,16 +14,19 @@
  *      gamma (skips linearToSrgb on sRGB-decoded inputs -> double-gamma crush).
  *
  * Fix (exclusively for /usr/bin/gamescope, verified via /proc/self/exe):
- *   For compute shaders matching Gamescope's rotated blit invariants
- *   (rotateOutputCoord, LocalSize 8x8x1, zero Workgroup/Barrier/Subgroup ops):
+ *   For compute shaders matching Gamescope's rotated composite invariants
+ *   (rotateOutputCoord, LocalSize 8x8x1 blit OR 16x16x1 RCAS, zero
+ *   Workgroup/Barrier/Subgroup ops):
  *     1. Always builds a 32x4x1 coalesced module (128 threads = 1 full A640
  *        wave, 32 contiguous horizontal pixels = 128 B burst) and remaps
- *        vkCmdDispatch(gx, gy, gz) -> ((gy + 3) / 4, gx * 2, gz).
+ *        vkCmdDispatch:
+ *          - 8x8x1   (blit) -> ((gy + 3) / 4, gx * 2, gz)
+ *          - 16x16x1 (RCAS) -> ((gy + 1) / 2, gx * 4, gz)
  *     2. Also builds an SDR fast-path variant (used ONLY when specialization
  *        constant SpecId 5 c_output_eotf == 0, i.e. SDR sRGB output) that:
  *          - sets lut3d_enabled = false (skips redundant 1D/3D LUT while
  *            preserving exact hardware sRGB->linear decode, linear alpha
- *            blending, and exact linearToSrgb output encoding!)
+ *            blending, FsrRcasF sharpening, and exact linearToSrgb output!)
  *          - routes default bilinear sampling to hardware textureLod
  *            (sampleRegular) instead of 4x software textureGather.
  *        External HDR outputs (c_output_eotf != 0) automatically use the full
@@ -206,10 +209,25 @@ static InstEntry g_insts[MAX_INSTANCES];
 #define MAX_HANDLES 8192
 #define MAX_CMDS    512
 
+/* Dispatch transform mode:
+ *   0 = unpatched
+ *   1 = 8x8x1   -> 32x4x1 (blit: gx'=(gy+3)/4, gy'=gx*2)
+ *   2 = 16x16x1 -> 32x4x1 (RCAS: gx'=(gy+1)/2, gy'=gx*4)
+ */
+#define PATCH_MODE_NONE    0u
+#define PATCH_MODE_8X8     1u
+#define PATCH_MODE_16X16   2u
+
 typedef struct {
     VkShaderModule base_mod;     /* 32x4 coalesced (with full 3D-LUT for HDR) */
     VkShaderModule fast_sdr_mod; /* 32x4 coalesced + true-sRGB (no 3D-LUT, hw bilinear) */
+    uint8_t        mode;         /* PATCH_MODE_8X8 or PATCH_MODE_16X16 */
 } ModPair;
+
+typedef struct {
+    VkPipeline pipe;
+    uint8_t    mode;
+} PipeEntry;
 
 typedef struct {
     void *key;
@@ -227,11 +245,11 @@ typedef struct {
 
     ModPair        mods[MAX_MODS];
     size_t         mod_cnt;
-    VkPipeline     patched_pipes[MAX_HANDLES];
+    PipeEntry      patched_pipes[MAX_HANDLES];
     size_t         patched_pipe_cnt;
 
     VkCommandBuffer cmd_keys[MAX_CMDS];
-    bool            cmd_patched[MAX_CMDS];
+    uint8_t         cmd_mode[MAX_CMDS];
     size_t          cmd_cnt;
 } DevEntry;
 
@@ -255,51 +273,61 @@ static ModPair *find_mod_pair(DevEntry *d, VkShaderModule mod) {
     return NULL;
 }
 
-static bool handle_set_has(const uint64_t *arr, size_t cnt, uint64_t v) {
+static uint8_t pipe_map_get(const PipeEntry *arr, size_t cnt, VkPipeline p) {
     for (size_t i = 0; i < cnt; i++)
-        if (arr[i] == v) return true;
-    return false;
+        if (arr[i].pipe == p) return arr[i].mode;
+    return PATCH_MODE_NONE;
 }
 
-static void handle_set_add(uint64_t *arr, size_t *cnt, uint64_t v) {
-    if (!v || handle_set_has(arr, *cnt, v)) return;
-    if (*cnt < MAX_HANDLES) arr[(*cnt)++] = v;
-}
-
-static void handle_set_del(uint64_t *arr, size_t *cnt, uint64_t v) {
+static void pipe_map_set(PipeEntry *arr, size_t *cnt, VkPipeline p, uint8_t mode) {
+    if (!p || !mode) return;
     for (size_t i = 0; i < *cnt; i++) {
-        if (arr[i] == v) {
+        if (arr[i].pipe == p) {
+            arr[i].mode = mode;
+            return;
+        }
+    }
+    if (*cnt < MAX_HANDLES) {
+        arr[*cnt].pipe = p;
+        arr[*cnt].mode = mode;
+        (*cnt)++;
+    }
+}
+
+static void pipe_map_del(PipeEntry *arr, size_t *cnt, VkPipeline p) {
+    for (size_t i = 0; i < *cnt; i++) {
+        if (arr[i].pipe == p) {
             arr[i] = arr[--(*cnt)];
             return;
         }
     }
 }
 
-static void cmd_set_state(DevEntry *d, VkCommandBuffer cmd, bool val) {
+static void cmd_set_state(DevEntry *d, VkCommandBuffer cmd, uint8_t mode) {
     for (size_t i = 0; i < d->cmd_cnt; i++) {
         if (d->cmd_keys[i] == cmd) {
-            d->cmd_patched[i] = val;
+            d->cmd_mode[i] = mode;
             return;
         }
     }
     if (d->cmd_cnt < MAX_CMDS) {
         d->cmd_keys[d->cmd_cnt] = cmd;
-        d->cmd_patched[d->cmd_cnt] = val;
+        d->cmd_mode[d->cmd_cnt] = mode;
         d->cmd_cnt++;
     }
 }
 
-static bool cmd_get_state(const DevEntry *d, VkCommandBuffer cmd) {
+static uint8_t cmd_get_state(const DevEntry *d, VkCommandBuffer cmd) {
     for (size_t i = 0; i < d->cmd_cnt; i++)
-        if (d->cmd_keys[i] == cmd) return d->cmd_patched[i];
-    return false;
+        if (d->cmd_keys[i] == cmd) return d->cmd_mode[i];
+    return PATCH_MODE_NONE;
 }
 
 static void cmd_del_state(DevEntry *d, VkCommandBuffer cmd) {
     for (size_t i = 0; i < d->cmd_cnt; i++) {
         if (d->cmd_keys[i] == cmd) {
             d->cmd_keys[i] = d->cmd_keys[d->cmd_cnt - 1];
-            d->cmd_patched[i] = d->cmd_patched[d->cmd_cnt - 1];
+            d->cmd_mode[i] = d->cmd_mode[d->cmd_cnt - 1];
             d->cmd_cnt--;
             return;
         }
@@ -307,16 +335,20 @@ static void cmd_del_state(DevEntry *d, VkCommandBuffer cmd) {
 }
 
 /*
- * In-place SPIR-V patcher for Gamescope's rotated 8x8x1 composite blit shaders.
+ * In-place SPIR-V patcher for Gamescope's rotated composite shaders:
+ *   - 8x8x1   blit shaders (SPV#11-13) -> PATCH_MODE_8X8
+ *   - 16x16x1 RCAS shader  (SPV#09)    -> PATCH_MODE_16X16
  *   sdr_fast_color == false: 32x4x1 coalesced layout only (preserves 3D-LUT for HDR)
  *   sdr_fast_color == true : 32x4x1 + lut3d_enabled=false + hardware bilinear (true sRGB)
  */
-static uint32_t *try_patch_spirv(const uint32_t *code, size_t nwords, bool sdr_fast_color) {
+static uint32_t *try_patch_spirv(const uint32_t *code, size_t nwords, bool sdr_fast_color, uint8_t *out_mode) {
+    if (out_mode) *out_mode = PATCH_MODE_NONE;
     if (!code || nwords < 16 || code[0] != 0x07230203u) return NULL;
 
     bool has_rotate = false;
     bool has_wg_or_sub = false;
     size_t local_sz_idx = 0;
+    uint8_t mode = PATCH_MODE_NONE;
     uint32_t bool_type_id = 0, id_false = 0;
     uint32_t uint_type_id = 0;
     uint32_t id_c0 = 0, id_c1 = 0, id_c4 = 0, id_c32 = 0;
@@ -332,8 +364,13 @@ static uint32_t *try_patch_spirv(const uint32_t *code, size_t nwords, bool sdr_f
         if (wc == 0 || i + wc > nwords) return NULL;
 
         if (op == 16 && wc == 6 && code[i + 2] == 17) {
-            if (code[i + 3] == 8 && code[i + 4] == 8 && code[i + 5] == 1)
+            if (code[i + 3] == 8 && code[i + 4] == 8 && code[i + 5] == 1) {
                 local_sz_idx = i;
+                mode = PATCH_MODE_8X8;
+            } else if (code[i + 3] == 16 && code[i + 4] == 16 && code[i + 5] == 1) {
+                local_sz_idx = i;
+                mode = PATCH_MODE_16X16;
+            }
         } else if (op == 5 && wc >= 3) {
             const char *name = (const char *)&code[i + 2];
             size_t max_len = (size_t)(wc - 2) * 4;
@@ -346,6 +383,8 @@ static uint32_t *try_patch_spirv(const uint32_t *code, size_t nwords, bool sdr_f
         } else if (op == 71 && wc >= 4 && code[i + 2] == 11) {
             if (code[i + 3] == 28) gid_var_id = code[i + 1];
             else if (code[i + 3] == 25) wg_size_id = code[i + 1];
+            else if (code[i + 3] == 26 || code[i + 3] == 27 || code[i + 3] == 29)
+                has_wg_or_sub = true; /* WorkgroupId / LocalInvocationId / LocalInvocationIndex */
         } else if (op == 20 && wc == 2) {
             bool_type_id = code[i + 1];
         } else if (op == 42 && wc == 3 && bool_type_id && code[i + 1] == bool_type_id) {
@@ -368,12 +407,14 @@ static uint32_t *try_patch_spirv(const uint32_t *code, size_t nwords, bool sdr_f
         i += wc;
     }
 
-    if (!has_rotate || has_wg_or_sub || !local_sz_idx || !gid_var_id) return NULL;
+    if (!has_rotate || has_wg_or_sub || !local_sz_idx || !mode || !gid_var_id) return NULL;
     if (!id_c0 || !id_c1 || !id_c4 || !id_c32) return NULL;
 
     /* Pass 2: locate coord construction, lut3d_enabled store, and software-bilinear branch */
     uint32_t ac0 = 0, ac1 = 0, ld0 = 0, ld1 = 0;
-    size_t comp_idx = 0;
+    uint32_t gid_vec_ld = 0;
+    size_t comp_idx = 0;     /* OpCompositeConstruct (8x8 blit pattern) */
+    size_t shuf_idx = 0;     /* OpVectorShuffle 0 1  (16x16 RCAS pattern) */
     size_t lut_store_idx = 0;
     size_t bilin_br_idx = 0;
     uint32_t last_sf_call = 0, last_sf_eq = 0;
@@ -382,16 +423,21 @@ static uint32_t *try_patch_spirv(const uint32_t *code, size_t nwords, bool sdr_f
     while (i < nwords) {
         uint32_t op = code[i] & 0xFFFFu;
         uint32_t wc = code[i] >> 16;
-        if (!comp_idx) {
+        if (!comp_idx && !shuf_idx) {
             if (op == 65 && wc == 5 && code[i + 3] == gid_var_id) {
                 if (code[i + 4] == id_c0) ac0 = code[i + 2];
                 else if (code[i + 4] == id_c1) ac1 = code[i + 2];
             } else if (op == 61 && wc >= 4) {
-                if (ac0 && code[i + 3] == ac0) ld0 = code[i + 2];
+                if (code[i + 3] == gid_var_id) gid_vec_ld = code[i + 2];
+                else if (ac0 && code[i + 3] == ac0) ld0 = code[i + 2];
                 else if (ac1 && code[i + 3] == ac1) ld1 = code[i + 2];
             } else if (op == 80 && wc == 5 && ld0 && ld1 &&
                        code[i + 3] == ld0 && code[i + 4] == ld1) {
                 comp_idx = i;
+            } else if (op == 79 && wc == 7 && gid_vec_ld &&
+                       code[i + 3] == gid_vec_ld && code[i + 4] == gid_vec_ld &&
+                       code[i + 5] == 0u && code[i + 6] == 1u) {
+                shuf_idx = i;
             }
         }
         if (sdr_fast_color && id_false) {
@@ -412,7 +458,7 @@ static uint32_t *try_patch_spirv(const uint32_t *code, size_t nwords, bool sdr_f
         i += wc;
     }
 
-    if (!comp_idx) return NULL;
+    if (!comp_idx && !shuf_idx) return NULL;
     if (sdr_fast_color && !lut_store_idx) return NULL;
 
     uint32_t *out = (uint32_t *)malloc(nwords * sizeof(uint32_t));
@@ -428,14 +474,20 @@ static uint32_t *try_patch_spirv(const uint32_t *code, size_t nwords, bool sdr_f
         out[wg_comp_idx + 4] = id_c4;
         out[wg_comp_idx + 5] = id_c1;
     }
-    out[comp_idx + 3] = ld1;
-    out[comp_idx + 4] = ld0;
+    if (comp_idx) {
+        out[comp_idx + 3] = ld1;
+        out[comp_idx + 4] = ld0;
+    } else if (shuf_idx) {
+        out[shuf_idx + 5] = 1u;
+        out[shuf_idx + 6] = 0u;
+    }
 
     /* 2. SDR true-sRGB fast path: skip redundant 1D/3D LUT & 4x textureGather */
     if (sdr_fast_color && id_false) {
         if (lut_store_idx) out[lut_store_idx + 2] = id_false;
         if (bilin_br_idx)  out[bilin_br_idx + 1]  = id_false;
     }
+    if (out_mode) *out_mode = mode;
     return out;
 }
 
@@ -468,11 +520,12 @@ static VkResult layer_CreateShaderModule(
 
     uint32_t *patched_base = NULL;
     uint32_t *patched_sdr  = NULL;
+    uint8_t   patch_mode   = PATCH_MODE_NONE;
     if (is_gamescope_process() && pCreateInfo && pCreateInfo->pCode && (pCreateInfo->codeSize % 4 == 0)) {
         size_t nw = pCreateInfo->codeSize / 4;
-        patched_base = try_patch_spirv(pCreateInfo->pCode, nw, false);
+        patched_base = try_patch_spirv(pCreateInfo->pCode, nw, false, &patch_mode);
         if (patched_base && !keep_3dlut_requested()) {
-            patched_sdr = try_patch_spirv(pCreateInfo->pCode, nw, true);
+            patched_sdr = try_patch_spirv(pCreateInfo->pCode, nw, true, NULL);
         }
     }
 
@@ -497,10 +550,12 @@ static VkResult layer_CreateShaderModule(
             if (d && d->mod_cnt < MAX_MODS) {
                 d->mods[d->mod_cnt].base_mod     = *pShaderModule;
                 d->mods[d->mod_cnt].fast_sdr_mod = sdr_mod;
+                d->mods[d->mod_cnt].mode         = patch_mode;
                 d->mod_cnt++;
             }
             pthread_mutex_unlock(&g_lock);
-            fprintf(stderr, "[nabu-gs-opt] Patched rotated composite shader -> 32x4 coalesced + true-sRGB fast path (%zu B, sdr_fast=%d)\n",
+            fprintf(stderr, "[nabu-gs-opt] Patched rotated %s shader -> 32x4 coalesced + true-sRGB fast path (%zu B, sdr_fast=%d)\n",
+                    patch_mode == PATCH_MODE_16X16 ? "RCAS-16x16" : "blit-8x8",
                     pCreateInfo->codeSize, sdr_mod ? 1 : 0);
         }
     } else {
@@ -541,7 +596,7 @@ static VkResult layer_CreateComputePipelines(
     PFN_vkCreateComputePipelines next = d ? d->create_compute : NULL;
 
     VkComputePipelineCreateInfo *local_infos = NULL;
-    bool *is_patched_arr = NULL;
+    uint8_t *patch_modes = NULL;
     if (d && pCreateInfos && count > 0) {
         bool any_match = false;
         for (uint32_t i = 0; i < count; i++) {
@@ -552,13 +607,13 @@ static VkResult layer_CreateComputePipelines(
         }
         if (any_match) {
             local_infos = (VkComputePipelineCreateInfo *)malloc(count * sizeof(*local_infos));
-            is_patched_arr = (bool *)calloc(count, sizeof(bool));
-            if (local_infos && is_patched_arr) {
+            patch_modes = (uint8_t *)calloc(count, sizeof(uint8_t));
+            if (local_infos && patch_modes) {
                 memcpy(local_infos, pCreateInfos, count * sizeof(*local_infos));
                 for (uint32_t i = 0; i < count; i++) {
                     ModPair *mp = find_mod_pair(d, local_infos[i].stage.module);
                     if (mp) {
-                        is_patched_arr[i] = true;
+                        patch_modes[i] = mp->mode;
                         if (mp->fast_sdr_mod && is_sdr_output_pipeline(local_infos[i].stage.pSpecializationInfo)) {
                             local_infos[i].stage.module = mp->fast_sdr_mod;
                         }
@@ -570,25 +625,25 @@ static VkResult layer_CreateComputePipelines(
     pthread_mutex_unlock(&g_lock);
     if (!next) {
         free(local_infos);
-        free(is_patched_arr);
+        free(patch_modes);
         return -1;
     }
 
     VkResult res = next(device, cache, count, local_infos ? local_infos : pCreateInfos, pAllocator, pPipelines);
-    if (res == VK_SUCCESS && is_patched_arr && pPipelines) {
+    if (res == VK_SUCCESS && patch_modes && pPipelines) {
         pthread_mutex_lock(&g_lock);
         d = find_dev(dispatch_key(device));
         if (d) {
             for (uint32_t i = 0; i < count; i++) {
-                if (is_patched_arr[i]) {
-                    handle_set_add(d->patched_pipes, &d->patched_pipe_cnt, pPipelines[i]);
+                if (patch_modes[i]) {
+                    pipe_map_set(d->patched_pipes, &d->patched_pipe_cnt, pPipelines[i], patch_modes[i]);
                 }
             }
         }
         pthread_mutex_unlock(&g_lock);
     }
     free(local_infos);
-    free(is_patched_arr);
+    free(patch_modes);
     return res;
 }
 
@@ -596,7 +651,7 @@ static void layer_DestroyPipeline(VkDevice device, VkPipeline pipeline, const vo
     pthread_mutex_lock(&g_lock);
     DevEntry *d = find_dev(dispatch_key(device));
     PFN_vkDestroyPipeline next = d ? d->destroy_pipeline : NULL;
-    if (d) handle_set_del(d->patched_pipes, &d->patched_pipe_cnt, pipeline);
+    if (d) pipe_map_del(d->patched_pipes, &d->patched_pipe_cnt, pipeline);
     pthread_mutex_unlock(&g_lock);
     if (next) next(device, pipeline, pAllocator);
 }
@@ -605,7 +660,7 @@ static VkResult layer_BeginCommandBuffer(VkCommandBuffer cmd, const void *pBegin
     pthread_mutex_lock(&g_lock);
     DevEntry *d = find_dev(dispatch_key(cmd));
     PFN_vkBeginCommandBuffer next = d ? d->begin_cmd : NULL;
-    if (d) cmd_set_state(d, cmd, false);
+    if (d) cmd_set_state(d, cmd, PATCH_MODE_NONE);
     pthread_mutex_unlock(&g_lock);
     return next ? next(cmd, pBeginInfo) : -1;
 }
@@ -614,7 +669,7 @@ static VkResult layer_ResetCommandBuffer(VkCommandBuffer cmd, VkFlags flags) {
     pthread_mutex_lock(&g_lock);
     DevEntry *d = find_dev(dispatch_key(cmd));
     PFN_vkResetCommandBuffer next = d ? d->reset_cmd : NULL;
-    if (d) cmd_set_state(d, cmd, false);
+    if (d) cmd_set_state(d, cmd, PATCH_MODE_NONE);
     pthread_mutex_unlock(&g_lock);
     return next ? next(cmd, flags) : -1;
 }
@@ -635,8 +690,8 @@ static void layer_CmdBindPipeline(VkCommandBuffer cmd, uint32_t bindPoint, VkPip
     DevEntry *d = find_dev(dispatch_key(cmd));
     PFN_vkCmdBindPipeline next = d ? d->cmd_bind : NULL;
     if (d && bindPoint == VK_PIPELINE_BIND_POINT_COMPUTE) {
-        bool is_p = handle_set_has(d->patched_pipes, d->patched_pipe_cnt, pipeline);
-        cmd_set_state(d, cmd, is_p);
+        uint8_t mode = pipe_map_get(d->patched_pipes, d->patched_pipe_cnt, pipeline);
+        cmd_set_state(d, cmd, mode);
     }
     pthread_mutex_unlock(&g_lock);
     if (next) next(cmd, bindPoint, pipeline);
@@ -646,13 +701,17 @@ static void layer_CmdDispatch(VkCommandBuffer cmd, uint32_t gx, uint32_t gy, uin
     pthread_mutex_lock(&g_lock);
     DevEntry *d = find_dev(dispatch_key(cmd));
     PFN_vkCmdDispatch next = d ? d->cmd_dispatch : NULL;
-    bool is_p = d ? cmd_get_state(d, cmd) : false;
+    uint8_t mode = d ? cmd_get_state(d, cmd) : PATCH_MODE_NONE;
     pthread_mutex_unlock(&g_lock);
     if (!next) return;
 
-    if (is_p) {
+    if (mode == PATCH_MODE_8X8) {
         uint32_t new_gx = (gy + 3u) / 4u;
         uint32_t new_gy = gx * 2u;
+        next(cmd, new_gx, new_gy, gz);
+    } else if (mode == PATCH_MODE_16X16) {
+        uint32_t new_gx = (gy + 1u) / 2u;
+        uint32_t new_gy = gx * 4u;
         next(cmd, new_gx, new_gy, gz);
     } else {
         next(cmd, gx, gy, gz);
