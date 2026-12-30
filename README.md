@@ -25,6 +25,9 @@
      - Во время игры на `0–3`: `gamescope-wl` (`nice=-15`), `Xwayland` (`nice=-5`), `steam` (`nice=5`), все 8 процессов `steamwebhelper` (`nice=10`, idle I/O).
      - Плюс активный игровой буст железа (полки CPU `1.29/1.40 ГГц`, `rate_limit_us=500`, GPU полка `499 МГц` / `10 мс`, UFS 3.1 `300 МГц` без `clkgate`/`hibern8` и мягкое сжатие `system.slice` в ZSTD ZRAM) с **15-секундным дебаунсом** возврата в тихий режим при выходе из игры.
    - Очередь UFS 3.1 (`scheduler=none`, `rq_affinity=2`, `read_ahead_kb=256`), VM/sysctl (`vfs_cache_pressure=50`, `compaction_proactiveness=0`, `sched_autogroup_enabled=0`), Hi-Res PipeWire (`44.1–192 кГц`) и утилита диагностики `armada-nabu-perf-status`.
+   - **Исправление 5.4× просадки GPU Adreno 640 в Proton 11 ARM64 / Mesa Turnip** (`/etc/armada/game-tweaks.json` + `/etc/environment.d/90-armada-nabu-turnip.conf`):
+     - Отключён дефолтный для Steam Frame (Adreno 750) флаг `tu_override_uncached_as_cache_coherent=false`: на не-когерентном SMMU SM8150 (`2ca0000.iommu: non-coherent table walk`) он принудительно переводил все write-combined текстуры и рендер-таргеты в `MSM_BO_CACHED_COHERENT` с массовым снупингом CPU-кэшей и ронял FPS в 5.4× (`4.2 → 22.8 FPS` в FlatOut Ultimate Carnage CE при `1440×900` Ultra).
+     - Отключены VR-слои Steam Frame (`STEAM_LAUNCH_WRAPPER_RPO=0`, `STEAM_LAUNCH_WRAPPER_FDM=0`, `VK_LOADER_LAYERS_DISABLE=VK_LAYER_VALVE_rpo,VK_LAYER_VALVE_fdm_injection`).
    - Снято занижение частот CPU в профиле `balanced` (`schedutil` на полные **`1.79 / 2.42 / 2.96 ГГц`** вместо дефолтного `conservative`).
 3. **Экран, тачскрин и датчики (Gamescope + KDE Plasma)**:
    - Альбомная ориентация `2560x1600@120Hz` (`--force-orientation right --custom-refresh-rates 60,120 --fake-output-mm 236x148`) в Steam Game Mode.
