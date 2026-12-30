@@ -1,6 +1,6 @@
 # Armada OS for Xiaomi Pad 5 (`nabu`)
 
-Порт **[Armada OS](https://github.com/armada-os/armada)** (SteamOS-подобный ARM64 Linux: **Gamescope + Steam Game Mode + FEX-Emu + Proton ARM64 + Mesa Turnip + KDE Plasma**) на **Xiaomi Pad 5 (`nabu`, Snapdragon 860 / SM8150-AC, Adreno 640, 6 ГБ RAM, 128/256 ГБ UFS 3.1)** с поддержкой **Dual-Boot (HyperOS 3 / Android + Armada OS)**, глубокой оптимизацией железа, ускорением композитора и готовыми инструментами установки.
+Порт **[Armada OS](https://github.com/armada-os/armada)** (SteamOS-подобный ARM64 Linux: **Gamescope + Steam Game Mode + FEX-Emu + Proton ARM64 + Mesa Turnip + KDE Plasma**) на **Xiaomi Pad 5 (`nabu`, Snapdragon 860 / SM8150-AC, Adreno 640, 6 ГБ RAM, 128/256 ГБ UFS 3.1)** с поддержкой **Dual-Boot / Triple-Boot с любой Android-прошивкой (MIUI 12.5–14, HyperOS 1–3, LineageOS, crDroid, PixelOS, AOSP) и Single-Boot (100% диска)**, интерактивным выбором размера раздела в ГБ, глубокой оптимизацией железа и готовыми установщиками.
 
 > **[Подробная инструкция по установке (Windows / macOS / Linux) → INSTALL_RU.md](INSTALL_RU.md)**  
 > **[Скачать готовую сборку и установщики → GitHub Releases](https://github.com/Tsifrokayf/armada-nabu/releases/latest)**
@@ -22,9 +22,10 @@
    - **Аппаратное декодирование видео Qualcomm Iris (V4L2 / VA-API)**: добавлены udev-симлинки `/dev/video-dec0` и `/dev/video-enc0` (`60-media.rules`) и переменная `LIBVA_DRIVER_NAME=msm` — видео в клиенте Steam и браузерах декодируется аппаратно без ошибок `video-dec0` в `steamwebhelper`.
    - **Исправлен слабый Wi-Fi (`+12 дБм` / `23 dBm` TX) и устаревшая прошивка Bluetooth (`armada-nabu-wifi-bdf`)**: при загрузке сервис автоматически извлекает из заводских разделов планшета (`modem_a` и `bluetooth_a`) родную RF-калибровку Wi-Fi Xiaomi Pad 5 K82 (`bd_k82g.bin` → `board-2.bin`, до `866.7 Мбит/с` и пинг `1.2 мс`) и заводскую прошивку Bluetooth 2024 года (`crbtfw32.tlv` `BTFM.CHE.3.2.1-00244` + откалиброванный `crnv32.bin` вместо 2019 года).
    - **Исправлены отказы `fork()` под Steam/Proton (`TasksMax=infinity`)**: убран жёсткий лимит PID-контроллера cgroups для `user-.slice` и `gamescope-session-plus@`.
-4. **Безопасный Dual-Boot с HyperOS 3 / Android (`rEFInd + DBKP`)**:
-   - Не трогает `userdata` (`sda31`) и `vendor_boot_a` (сохраняет Android и его кастомные ядра/DTB).
-   - Сенсорное альбомное меню **rEFInd** (`Armada OS` / `HyperOS 3 (Android)`), авторасширение раздела `linux` (`x-systemd.growfs`), Android-sparse образ (`img2simg`) для надёжной прошивки через `fastboot` на Windows, macOS и Linux, а также USB-C Ethernet + SSH (`armada@fe80::50:f2ff:fe00:2`) для отладки.
+4. **Универсальный Multi-Boot с любой Android-прошивкой (`rEFInd + DBKP`) и выбор размера раздела**:
+   - **Совместим со всеми Android-прошивками для `nabu`**: MIUI 12.5 / 13 / 14, HyperOS 1 / 2 / 3, LineageOS, crDroid, PixelOS, Evolution X, ArrowOS, стоковые и кастомные ядра. Автоопределение активного A/B-слота (`_a` / `_b`), сохранение `vendor_boot` и `userdata`, работа как из Android с root (Magisk/KernelSU/APatch), так и **без root в Android** напрямую из TWRP / OrangeFox.
+   - **Интерактивный мастер разметки памяти (`--partition`)**: выбор точного объёма в ГБ на моделях 128 ГБ и 256 ГБ для **Dual-Boot** (Android + Armada OS), **Triple-Boot** (Android + Windows + Armada OS с сохранением `EFI/Microsoft`) или **Single-Boot** (100% диска под Armada OS).
+   - Сенсорное альбомное меню **rEFInd** (`Armada OS` / `Android` / опционально `Windows`), авторасширение раздела `linux` (`x-systemd.growfs`), Android-sparse образ для `fastboot` на Windows, macOS и Linux, а также USB-C Ethernet + SSH (`armada@fe80::50:f2ff:fe00:2`).
 
 ---
 
@@ -62,18 +63,25 @@
 
 ---
 
-## Быстрая установка (Dual-Boot)
+## Быстрая установка (Dual-Boot / Triple-Boot / Single-Boot)
 
-Полная инструкция с подготовкой разделов, настройкой и откатом находится в **[INSTALL_RU.md](INSTALL_RU.md)**.
+Полная инструкция с выбором объёма памяти, подготовкой разделов, настройкой и откатом находится в **[INSTALL_RU.md](INSTALL_RU.md)**.
 
-- **Windows 10/11:** скачайте файлы из [Releases](https://github.com/Tsifrokayf/armada-nabu/releases/latest) в одну папку и запустите **`flash-dualboot.bat`** (или `.\flash-dualboot.ps1 -ArtDir .`).
+- **Windows 10/11:** скачайте файлы из [Releases](https://github.com/Tsifrokayf/armada-nabu/releases/latest) в одну папку и запустите **`flash-dualboot.bat`**:
+  - `[2]` — разметка памяти с выбором точного объёма в ГБ (в TWRP / OrangeFox);
+  - `[1]` — установка Dual-Boot / Triple-Boot рядом с любым Android;
+  - `[3]` — установка Single-Boot (100% диска только под Armada OS);
+  - `[4]` — обновление только ядра UKI (`armada-nabu.efi`, игры сохраняются);
+  - `[6]` — откат на чистый Android.
 - **macOS / Linux:**
   ```bash
   chmod +x flash-dualboot.sh
-  ./flash-dualboot.sh .
+  ./flash-dualboot.sh --partition          # (если разделы ещё не созданы — выбор объёма в ГБ в TWRP)
+  ./flash-dualboot.sh .                    # Dual-Boot / Triple-Boot с любым Android
+  ./flash-dualboot.sh --single-boot .      # Single-Boot (весь диск под Armada OS)
+  ./flash-dualboot.sh --update-kernel      # Обновление только ядра (игры сохраняются)
+  ./flash-dualboot.sh --restore ~/Downloads/nabu_armada_backup
   ```
-- **Обновление только ядра (без потери игр):** `./flash-dualboot.sh --update-kernel ./armada-nabu.efi`
-- **Откат на чистый Android / HyperOS 3:** `./flash-dualboot.sh --restore ~/Downloads/nabu_armada_backup`
 
 ---
 

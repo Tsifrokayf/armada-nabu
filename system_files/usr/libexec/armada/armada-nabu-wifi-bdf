@@ -15,13 +15,13 @@ import sys
 import tempfile
 from pathlib import Path
 
-MODEM_DEV = Path("/dev/disk/by-partlabel/modem_a")
+MODEM_DEVS = (Path("/dev/disk/by-partlabel/modem_a"), Path("/dev/disk/by-partlabel/modem_b"))
 FW_DIR = Path("/usr/lib/firmware/ath10k/WCN3990/hw1.0")
 OUT_BOARD = FW_DIR / "board-2.bin"
 STOCK_XZ = FW_DIR / "board-2.bin.xz"
 CANDIDATES = ("image/bd_k82g.bin", "image/bd_k82ug.bin", "image/bd_k82c.bin", "image/bdwlan.bin")
 
-BT_DEV = Path("/dev/disk/by-partlabel/bluetooth_a")
+BT_DEVS = (Path("/dev/disk/by-partlabel/bluetooth_a"), Path("/dev/disk/by-partlabel/bluetooth_b"))
 QCA_BT_DIR = Path("/usr/lib/firmware/qca")
 BT_FILES = (
     ("image/crbtfw32.tlv", QCA_BT_DIR / "crbtfw32.tlv", 0x01, 65536),
@@ -45,7 +45,8 @@ def make_entry(name: str, data: bytes) -> bytes:
 
 def install_bt_firmware() -> None:
     """Extract Xiaomi Pad 5 (K82) factory WCN3990 Bluetooth firmware & RF/PTA NVM."""
-    if not BT_DEV.exists() or not QCA_BT_DIR.is_dir():
+    bt_dev = next((d for d in BT_DEVS if d.exists()), None)
+    if bt_dev is None or not QCA_BT_DIR.is_dir():
         return
     if all(dst.is_file() and dst.stat().st_size >= min_sz for _, dst, _, min_sz in BT_FILES):
         return
@@ -54,7 +55,7 @@ def install_bt_firmware() -> None:
     mounted = False
     try:
         subprocess.run(
-            ["/usr/bin/mount", "-o", "ro", str(BT_DEV), mnt],
+            ["/usr/bin/mount", "-o", "ro", str(bt_dev), mnt],
             check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         mounted = True
@@ -90,7 +91,8 @@ def main() -> int:
     install_bt_firmware()
     if OUT_BOARD.exists() and OUT_BOARD.stat().st_size > 26000:
         return 0
-    if not MODEM_DEV.exists() or not FW_DIR.is_dir():
+    modem_dev = next((d for d in MODEM_DEVS if d.exists()), None)
+    if modem_dev is None or not FW_DIR.is_dir():
         return 0
 
     magic = b"QCA-ATH10K-BOARD\x00\x00\x00\x00"
@@ -107,7 +109,7 @@ def main() -> int:
     mounted = False
     try:
         subprocess.run(
-            ["/usr/bin/mount", "-o", "ro", str(MODEM_DEV), mnt],
+            ["/usr/bin/mount", "-o", "ro", str(modem_dev), mnt],
             check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         mounted = True

@@ -1,15 +1,22 @@
-# Руководство по установке Armada OS (Dual-Boot) на Xiaomi Pad 5 (`nabu`)
+# Руководство по установке Armada OS на Xiaomi Pad 5 (`nabu`)
 
-Это пошаговая инструкция по установке **Armada OS** (SteamOS-подобный ARM64 Linux: **Gamescope + Steam Big Picture + FEX-Emu + Proton ARM64 + Mesa Turnip + KDE Plasma**) на **Xiaomi Pad 5 (`nabu`)** рядом с **HyperOS / Android** через сенсорное меню загрузки **rEFInd + DBKP**.
+Это пошаговая инструкция по установке **Armada OS** (SteamOS-подобный ARM64 Linux: **Gamescope + Steam Big Picture + FEX-Emu + Proton ARM64 + Mesa Turnip + KDE Plasma**) на **Xiaomi Pad 5 (`nabu`, 128 ГБ / 256 ГБ)** в режимах:
+- **Dual-Boot** (**Armada OS + любой Android**) — с выбором точного объёма памяти в ГБ;
+- **Triple-Boot** (**Armada OS + Windows 11 + любой Android**) — с автоматическим сохранением загрузчика Windows;
+- **Single-Boot** (**только Armada OS на 100% накопителя** — `~110 ГБ` / `~238 ГБ`, без Android).
 
-Все оптимизации порта (ядро Linux 7.4 NabuSuper, разгон Adreno 640 до 692 МГц + 8.37 ГБ/с DDR, SQE `0x016ee207`, быстрая зарядка 33 Вт PD/PPS, 4×–12× ускорение композитора Gamescope, изоляция Big+Prime `4–7` / LITTLE `0–3`, FEX `Multiblock=1`, фикс Wi-Fi `+12 дБм` и прошивка Bluetooth 2024 + задержка геймпада `10–11 мс`, Iris V4L2 VA-API, QDSP6 Hi-Res аудио + LDAC HQ, рабочий RTC `/dev/rtc0`) **уже вшиты в образ и работают сразу из коробки**.
+> **Универсальная совместимость с Android:** установщик работает с **любой Android-прошивкой** для `nabu` — **MIUI 12.5 / 13 / 14, HyperOS 1 / 2 / 3, LineageOS, crDroid, PixelOS, Evolution X, ArrowOS, Paranoid Android** (стоковые и кастомные ядра), автоматически определяет активный **A/B-слот (`_a` или `_b`)**, сохраняет `vendor_boot` и работает **даже без root в Android** (напрямую из TWRP / OrangeFox Recovery) либо из Android с Magisk / KernelSU / APatch.
+
+Все оптимизации порта (ядро Linux 7.4 NabuSuper, разгон Adreno 640 до 692 МГц + 8.37 ГБ/с DDR, SQE `0x016ee207`, быстрая зарядка 33 Вт PD/PPS, 2.6×–4.2× ускорение композитора Gamescope, изоляция Big+Prime `4–7` / LITTLE `0–3`, FEX `Multiblock=1`, фикс Wi-Fi `+12 дБм` и прошивка Bluetooth 2024 + задержка геймпада `10–11 мс`, Iris V4L2 VA-API, QDSP6 Hi-Res аудио + LDAC HQ, рабочий RTC `/dev/rtc0`) **уже вшиты в образ и работают сразу из коробки**.
 
 ---
 
 ## Что понадобится
 
 1. **Xiaomi Pad 5 (`nabu`)** (128 ГБ или 256 ГБ) с **разблокированным загрузчиком** (Unlocked Bootloader).
-2. Установленный Android / HyperOS с **root-правами** (**Magisk**, **KernelSU** или **APatch**) и включённой **Отладкой по USB** (*Настройки → Для разработчиков → Отладка по USB*).
+2. **Один из вариантов доступа к планшету:**
+   - **Через TWRP / OrangeFox Recovery** *(рекомендуется — НЕ нужен root в Android, сразу доступен мастер выбора объёма разделов!)*: например [Hybrid TWRP для nabu](https://github.com/Kumar-Jy/twrp_device_xiaomi_nabu/releases/tag/mod-hybrid) или OrangeFox (`fastboot boot twrp.img`).
+   - **Либо из загруженного Android** (если разделы `esp` + `linux`/`win` уже созданы ранее): включённая *Отладка по USB* + root (**Magisk**, **KernelSU** или **APatch**).
 3. Качественный кабель USB-C и ПК на **Windows 10/11**, **macOS** или **Linux** (~15 ГБ свободного места на диске ПК для временной распаковки образа).
 4. Инструменты `adb`, `fastboot` и `zstd`:
    - **Windows (PowerShell):**
@@ -38,179 +45,130 @@
 
 | Файл | Назначение |
 |---|---|
-| `armada-nabu-rootfs.img.zst.part.aa`, `.ab`, ... | Сжатый Android-sparse образ системы Armada OS (разбит на части ≤ 1.9 ГБ под лимит GitHub; установщик склеит и распакует автоматически) |
-| `armada-nabu-dualboot-efi.tar.gz` | Загрузчик **rEFInd**, объединённое ядро **UKI** (`armada-nabu.efi`), загрузчик Android (`AndroidBootPkg.efi`) и патчер ядра **DBKP** |
-| `armada-nabu.efi` | Отдельный файл ядра UKI (для быстрых обновлений ядра без перепрошивки системы) |
-| `armada-nabu-installer-tools.zip` *(или отдельные `flash-dualboot.sh`, `flash-dualboot.ps1`, `flash-dualboot.bat`)* | Готовые скрипты установки, проверки, обновления ядра и отката для Windows, macOS и Linux |
+| `armada-nabu-rootfs.img.zst.part.aa`, `.ab`, `.ac` | Сжатый Android-sparse образ системы Armada OS (4.3 ГБ в сжатом виде → 9.7 ГБ sparse / 11.16 ГБ ext4 с авторасширением на весь выделенный вами раздел `linux`) |
+| `armada-nabu-dualboot-efi.tar.gz` | Загрузчик **rEFInd**, объединённое ядро **UKI** (`armada-nabu.efi`), загрузчик Android (`AndroidBootPkg.efi`) и патчер **DBKP** (+ чистый `uefi.img` для Single-Boot) |
+| `armada-nabu.efi` | Отдельный файл ядра UKI для быстрых обновлений ядра (`--update-kernel`) без потери игр |
+| `armada-nabu-installer-tools.zip` *(или отдельные `flash-dualboot.sh`, `flash-dualboot.ps1`, `flash-dualboot.bat`)* | Установщики, интерактивный мастер разметки памяти (с выбором ГБ), обновление ядра и откат для Windows, macOS и Linux |
 | `SHA256SUMS.txt` | Контрольные суммы SHA-256 (проверяются установщиком автоматически) |
 
 Если скачивали `armada-nabu-installer-tools.zip` — распакуйте его в ту же папку рядом с `.part.*`, `.tar.gz` и `SHA256SUMS.txt`.
 
 ---
 
-## Шаг 1. Подготовка разделов на планшете (`esp` и `linux`)
+## Шаг 1. Разметка памяти и выбор занимаемого объёма
 
 > [!IMPORTANT]
-> Перед любыми операциями с разделами **обязательно сделайте резервную копию важных данных** из Android!
+> Перед разметкой **обязательно сохраните резервную копию важных данных** из Android!
 
-Выберите ваш вариант:
+Выберите ваш сценарий:
 
-### Сценарий A — на планшете УЖЕ стоял Dual-Boot (Windows / Ubuntu / Fedora)
-Если на планшете уже есть разделы `esp` и `win` (или `linux`), **ничего переразмечать не нужно!**
-- Ваши данные **HyperOS / Android (`userdata`, `sda31`)** и кастомный **`vendor_boot_a`** останутся полностью нетронутыми.
-- Установщик сам безопасно переименует раздел `win` → `linux` (тип `8300`) и прошьёт в него Armada OS.
-- Проверить наличие разделов можно без каких-либо изменений:
+### Сценарий A — на планшете УЖЕ есть разделы `esp` и `linux` (или `win`)
+Если у вас уже стоял Dual-Boot (Windows / Ubuntu / Fedora / Arch), **размечать заново не нужно!**
+- Ваши данные Android (`userdata`) и `vendor_boot` не пострадают.
+- Если на планшете уже есть **и `win` (Windows), и `linux`**, установщик сохранит Windows (включая `EFI/Microsoft`) и автоматически настроит **Triple-Boot (Armada OS + Android + Windows)**!
+- Если есть только `win` (без `linux`), установщик переименует `win` → `linux` и поставит Armada OS рядом с Android.
+- Проверить текущие разделы и активный слот (`_a`/`_b`) без изменений:
   - **macOS / Linux:** `./flash-dualboot.sh --check`
-  - **Windows:** запустите `flash-dualboot.bat` → пункт **`[3]`**.
-- Если проверка прошла (`Pre-flight PASSED`), переходите сразу к **Шагу 2**.
+  - **Windows:** `flash-dualboot.bat` → пункт **`[5]`**.
+- Если `esp=1` и `linux=1` (или `win=1`) — переходите сразу к **Шагу 2**.
 
-### Сценарий B — чистый планшет (только Android, разделов `esp` и `linux` ещё нет)
-На заводском Xiaomi Pad 5 весь накопитель после `sda30` занимает один раздел `sda31` (`userdata`). Чтобы поставить Armada OS рядом с Android, нужно выделить в конце накопителя два раздела:
-- **`esp`** (`512 МБ`, `FAT32`, флаг `esp`) — для rEFInd и ядра UKI (`armada-nabu.efi`);
-- **`linux`** (рекомендуется **`45–65 ГБ`**, минимум `25 ГБ`, `ext4`) — для Armada OS и игр Steam.
+### Сценарий B — чистый планшет (хотите выбрать точный объём памяти под Armada OS)
+В наших установщиках встроен **интерактивный мастер разметки памяти** (по образцу `Hybrid TWRP` от Kumar-Jy, но запускается прямо с ПК и автоматически считывает точную границу `sda30` на моделях **128 ГБ** и **256 ГБ**):
 
 > [!CAUTION]
-> Уменьшение раздела `userdata` (`sda31`) требует его пересоздания и **стирает пользовательские данные Android** (приложения и файлы во внутренней памяти). Сохраните всё важное на ПК перед выполнением этого шага!
+> Создание новых разделов пересоздаёт `userdata` и **стирает пользовательские данные Android** (приложения и файлы во внутренней памяти). Системные разделы самой Android-прошивки (`sda1..sda30`) не затрагиваются.
 
-1. Загрузите планшет в **TWRP** или **OrangeFox Recovery** (через `fastboot boot twrp-nabu.img`) и откройте оболочку `adb shell`.
-2. Убедитесь, что `userdata` отмонтирован, и посмотрите текущую таблицу разделов:
+1. Переведите планшет в `fastboot` (**Громкость Вниз + Питание**) и временно загрузите **TWRP** или **OrangeFox** (например [Hybrid TWRP](https://github.com/Kumar-Jy/twrp_device_xiaomi_nabu/releases/tag/mod-hybrid)):
    ```bash
-   umount /data /sdcard 2>/dev/null || true
-   parted /dev/block/sda unit GB print
+   fastboot boot twrp-nabu.img
    ```
-   Запомните **номер**, **Start** и **End** последнего раздела (`31`, имя `userdata`).
-   - Пример для модели **128 ГБ**: `Start = 12.6GB`, `End = 121GB` → оставим под Android `~60 ГБ` (до `72.0GB`), под `linux` выделим `~48.5 ГБ` (`72.0GB` → `120.4GB`), под `esp` — `~550 МБ` (`120.4GB` → `100%`).
-   - Пример для модели **256 ГБ**: оставьте под Android сколько нужно (например `12.6GB` → `150GB`), а остаток до `-550MB` отдайте под `linux` и последние `550MB` под `esp`.
-3. Удалите и пересоздайте `userdata`, затем создайте `linux` и `esp` (подставьте свои границы для вашей памяти!):
-   ```bash
-   # Пример для 128 ГБ (замените 12.6GB / 72.0GB / 120.4GB на значения из вашего print!)
-   parted /dev/block/sda rm 31
-   parted /dev/block/sda mkpart userdata ext4 12.6GB 72.0GB
-   parted /dev/block/sda mkpart linux ext4 72.0GB 120.4GB
-   parted /dev/block/sda mkpart esp fat32 120.4GB 100%
-   parted /dev/block/sda set 33 esp on
-   ```
-4. Отформатируйте `esp` в FAT32 и `userdata` (через *Wipe → Format Data* в TWRP, чтобы Android корректно пересоздал шифрование):
-   ```bash
-   mkfs.fat -F32 -s1 /dev/block/by-name/esp
-   ```
-5. Загрузитесь обратно в Android, пройдите базовую настройку, включите **Отладку по USB** и root (Magisk / KernelSU), и переходите к **Шагу 2**.
+2. Запустите мастер разметки с ПК:
+   - **Windows:** `flash-dualboot.bat` → пункт **`[2]`** *(или `.\flash-dualboot.ps1 -Partition`)*
+   - **macOS / Linux:** `./flash-dualboot.sh --partition`
+3. Выберите схему и введите **желаемый размер в ГБ**:
+   - **`[1] Dual-Boot (Android + Armada OS)`** — введите размер раздела Armada OS (от `25 ГБ` до `max`, например `55 ГБ` на 128 ГБ или `120 ГБ` на 256 ГБ); весь остаток отдаётся под Android (`userdata`).
+   - **`[2] Triple-Boot (Android + Windows + Armada OS)`** — введите отдельно объём для Windows (`≥30 ГБ`) и для Armada OS (`≥25 ГБ`); остаток — под Android.
+   - **`[3] Single-Boot (только Armada OS)`** — весь накопитель (`~110 ГБ` / `~238 ГБ`) целиком под Armada OS без Android.
+4. Мастер покажет точную таблицу разделов, сохранит бэкап старой GPT (`sda_gpt_pre_partition.bak`), разметит и отформатирует разделы (`esp` 512 МБ FAT32, `linux` ext4, `userdata` f2fs/ext4).
+5. **Перезагрузите Recovery** (*Reboot → Recovery* в TWRP), чтобы ядро перечитало новые разделы, и переходите сразу к **Шагу 2** (можно устанавливать прямо из TWRP, даже не загружаясь в Android!).
+
+*(Альтернатива: если вы используете [Hybrid TWRP](https://github.com/Kumar-Jy/twrp_device_xiaomi_nabu/releases/tag/mod-hybrid), команду `partition` можно запустить и прямо в терминале TWRP на экране планшета: **Advanced → Terminal → `partition`**.)*
 
 ---
 
 ## Шаг 2. Автоматическая установка Armada OS
 
-Подключите планшет к ПК кабелем USB-C (планшет должен быть **загружен в Android / HyperOS** с открытым экраном, чтобы при первом запуске подтвердить запрос отладки по USB и root-доступа для Shell).
+Подключите планшет к ПК (планшет может быть загружен **в TWRP / OrangeFox Recovery** — *root в Android не нужен* — либо **в любой Android с root** и Отладкой по USB).
 
-### На Windows 10 / 11
-1. Дважды кликните по **`flash-dualboot.bat`** и выберите пункт **`[1]`**.
-   *(Или в PowerShell в папке с релизом: `.\flash-dualboot.ps1 -ArtDir .`)*
-2. Установщик автоматически:
-   - проверит контрольные суммы `SHA256SUMS.txt`;
-   - склеит и распакует `armada-nabu-rootfs.img.zst.part.*`;
-   - проверит root и наличие разделов `esp` + `linux`/`win`;
-   - **сохранит полную резервную копию** `boot_a.img`, `esp.img` и таблицы разделов `sda_gpt.bak` в `%USERPROFILE%\Downloads\nabu_armada_backup\`;
-   - установит **rEFInd + `armada-nabu.efi` + `AndroidBootPkg.efi`** на раздел `esp`;
-   - пропатчит ваш текущий `boot_a` загрузчиком **DBKP** (сохранив ваше Android-ядро!);
-   - переведёт планшет в `fastboot`, прошьёт `linux` и пропатченный `boot_a` и перезагрузит планшет в меню **rEFInd**.
-
-### На macOS / Linux
-```bash
-chmod +x flash-dualboot.sh
-./flash-dualboot.sh .
-```
-Если к ПК подключено несколько Android-устройств, укажите серийник явно:
-```bash
-DEVICE_SERIAL=<серийник_из_adb_devices> ./flash-dualboot.sh .
-```
-Резервная копия автоматически сохранится в `~/Downloads/nabu_armada_backup/`.
-
----
-
-## Шаг 3. Ручная установка (если нужен полный контроль)
-
-Если вы не хотите использовать скрипт, выполните этапы вручную (замените `<serial>` на ваш ID из `adb devices`):
-
-1. **Склейка и распаковка образа rootfs:**
-   ```bash
-   cat armada-nabu-rootfs.img.zst.part.* | zstd -d -o armada-nabu-rootfs.img
-   ```
-2. **Бэкап `boot_a` и `esp` из Android (ADB + root):**
-   ```bash
-   adb -s <serial> shell "su -c 'dd if=/dev/block/by-name/boot_a of=/data/local/tmp/boot_a.img bs=4M && dd if=/dev/block/by-name/esp of=/data/local/tmp/esp.img bs=4M && chmod 644 /data/local/tmp/*.img'"
-   adb -s <serial> pull /data/local/tmp/boot_a.img ./backup_boot_a.img
-   adb -s <serial> pull /data/local/tmp/esp.img ./backup_esp.img
-   ```
-3. **Копирование rEFInd + UKI на `esp` и патч `boot_a` через DBKP** — распакуйте `armada-nabu-dualboot-efi.tar.gz`, скопируйте `EFI/*` в корень раздела `esp` и пропатчите `boot_a.img` утилитами `DBKP/magiskboot` + `DBKP/DualBootKernelPatcher` (подробнее см. этап `[3/5]` внутри `flash-dualboot.sh`).
-4. **Прошивка в `fastboot`:**
-   ```bash
-   adb -s <serial> reboot bootloader
-   fastboot -s <serial> flash linux armada-nabu-rootfs.img
-   fastboot -s <serial> flash boot_a boot_a_dbkp.img
-   fastboot -s <serial> reboot
-   ```
-
----
-
-## Шаг 4. Первый запуск и настройка Armada OS
-
-1. **Меню Dual-Boot (rEFInd):**
-   - После перезагрузки откроется альбомное меню **rEFInd** (таймер 10 секунд, по умолчанию выбрана **Armada OS**).
-   - Выбирать можно **тачскрином** или кнопками громкости + питание (`Armada OS` / `HyperOS 3 (Android)`).
-2. **Что произойдёт автоматически при первом старте:**
-   - Раздел `linux` автоматически расширится на весь доступный объём (`x-systemd.growfs`).
-   - Сервис **`armada-nabu-wifi-bdf`** один раз считает заводские разделы `modem_a` и `bluetooth_a` вашего планшета, автоматически установит родную калибровку Wi-Fi Xiaomi Pad 5 (`bd_k82g.bin` → `+12 дБм` и `23 dBm` TX) и заводскую прошивку Bluetooth 2024 года (`BTFM.CHE.3.2.1-00244` + `crnv32.bin`). Для полного применения обновлённого Wi-Fi BDF может потребоваться одна перезагрузка после первого старта.
-3. **Вход в Steam и рекомендуемые настройки:**
-   - Подключите Wi-Fi и войдите в аккаунт Steam.
-   - Откройте правое быстрое меню **QAM** (`•••` / кнопка **Guide + A** на геймпаде или касание в верхнем правом углу):
-     - Частота экрана: **`120 Гц`** (или `60 Гц` для экономии батареи);
-     - Фильтр масштабирования: **`ЛИНЕЙН.`** (самый быстрый: `2.68 мс/кадр`) или **`РЕЗК.`** (**AMD FSR 1.0**, с нашим Vulkan-слоем всего `5.59 мс/кадр` — ускорен в 2.7× при 100% оригинальных цветах!);
-     - Профиль производительности Armada: **`Balanced`** (работает на полных `1.79 / 2.42 / 2.96 ГГц` с авто-бустом в играх) или **`Performance`** для тяжёлых игр.
-   - **Управление с геймпада:**
-     - `Guide / Home` — главное меню Steam;
-     - `Guide + A` — быстрое меню производительности (**QAM**);
-     - `Guide + X` — экранная клавиатура.
-   - **Режим рабочего стола (KDE Plasma):** *Питание → Переключиться на рабочий стол*. В KDE Plasma матрица тачскрина автоматически отключается, чтобы работала полноценная 4-сторонняя автоориентация экрана от акселерометра и стилус.
-4. **Доступ по SSH по USB-C кабелю и диагностика:**
-   - При подключении планшета к ПК по USB-C поднимается сетевой USB-гаджет (ECM):
-     ```bash
-     # macOS / Linux (узнайте имя интерфейса через `ifconfig` / `ip a`, обычно en10 или usb0)
-     ssh armada@fe80::50:f2ff:fe00:2%en10
-     ```
-   - Логин / пароль по умолчанию: **`armada`** / **`armada`** *(рекомендуется сменить командой `passwd` после настройки)*.
-   - Встроенные команды мониторинга:
-     - `armada-nabu-perf-status` — частоты CPU/GPU/DDR, режим изолятора (NORMAL / GAME), назначение Prime-ядра `7`, статус Wi-Fi/BT, ZRAM и температур;
-     - `armada-nabu-charge-status` — текущая мощность зарядки (Вт), напряжение/ток батареи, статус помпы LN8000 2:1 и USB-PD PPS.
-
----
-
-## Шаг 5. Обновление ядра и откат на чистый Android
-
-### Быстрое обновление только ядра (без потери игр и настроек Steam)
-Если вышел новый `armada-nabu.efi`, загрузитесь в Android (ADB+root) и выполните:
+### Dual-Boot / Triple-Boot (Armada OS рядом с вашим Android)
+- **Windows 10/11:** запустите **`flash-dualboot.bat`** → пункт **`[1]`** *(или `.\flash-dualboot.ps1 -ArtDir .`)*.
 - **macOS / Linux:**
   ```bash
-  ./flash-dualboot.sh --update-kernel ./armada-nabu.efi
+  chmod +x flash-dualboot.sh
+  ./flash-dualboot.sh .
   ```
-- **Windows:** запустите `flash-dualboot.bat` → пункт **`[2]`**.
-- *(Либо прямо внутри Armada OS по SSH: `sudo cp armada-nabu.efi /boot/efi/EFI/armada/armada-nabu.efi && sync && sudo reboot`.)*
+  *(При нескольких устройствах укажите серийник: `DEVICE_SERIAL=<id> ./flash-dualboot.sh .`)*
 
-### Полный откат обратно на чистый Android / HyperOS 3
-Переведите планшет в режим **Fastboot** (удерживайте **Громкость Вниз + Питание** при включении) и выполните:
-- **macOS / Linux:**
-  ```bash
-  ./flash-dualboot.sh --restore ~/Downloads/nabu_armada_backup
-  ```
-- **Windows:** запустите `flash-dualboot.bat` → пункт **`[4]`**.
+Установщик автоматически:
+1. Проверит `SHA256SUMS.txt`, склеит и распакует `armada-nabu-rootfs.img.zst.part.*`.
+2. Определит активный A/B-слот (**`boot_a`** или **`boot_b`**) и сохранит резервную копию `boot_a/b.img`, `vendor_boot_a/b.img`, `esp.img` и `sda_gpt.bak` в `~/Downloads/nabu_armada_backup` (на Windows — `%USERPROFILE%\Downloads\nabu_armada_backup`).
+3. Установит **rEFInd + `armada-nabu.efi` + `AndroidBootPkg.efi`** на `esp` (сохраняя Windows при наличии → автоматический Triple-Boot!).
+4. Проверит `boot` (`verify_boot`) и пропатчит ваш текущий Android-kernel загрузчиком **DBKP** (не трогая `vendor_boot` и `userdata` — совместимо с MIUI, HyperOS, LineageOS, crDroid, PixelOS и любыми AOSP/кастом-ядрами).
+5. Переведёт планшет в `fastboot`, проверит, что `linux` достаточно большой, прошьёт `linux` + `boot` и перезагрузит в меню **rEFInd**.
 
-Скрипт восстановит оригинальные `boot_a.img` и `esp.img`, после чего планшет сразу будет загружаться напрямую в Android/HyperOS без rEFInd.
+### Single-Boot (только Armada OS на 100% памяти, без Android)
+Если в Шаге 1 вы выбрали схему `[3] Single-Boot`:
+- **Windows:** `flash-dualboot.bat` → пункт **`[3]`** *(или `.\flash-dualboot.ps1 -SingleBoot -ArtDir .`)*.
+- **macOS / Linux:** `./flash-dualboot.sh --single-boot .`
+
+---
+
+## Шаг 3. Первый запуск и настройка Armada OS
+
+1. **Меню загрузки rEFInd:**
+   - Альбомное сенсорное меню (таймер 10 сек, по умолчанию выбрана **Armada OS**).
+   - Пункты: **`Armada OS`**, **`Android`** *(и **`Windows`**, если установлен)*. Выбор тачем или кнопками громкости + питание.
+2. **Автонастройка при первом старте:**
+   - Файловая система `ext4` на `linux` автоматически расширяется на **весь выделенный вами объём** (`x-systemd.growfs`).
+   - Сервис **`armada-nabu-wifi-bdf`** один раз считает заводские разделы `modem` и `bluetooth` вашего планшета и установит родную калибровку Wi-Fi Xiaomi Pad 5 (`bd_k82g.bin` → `+12 дБм` / `23 dBm` TX) + свежую прошивку Bluetooth 2024 года (`BTFM.CHE.3.2.1-00244` + `crnv32.bin`). Для применения Wi-Fi BDF сделайте одну перезагрузку после первого входа.
+3. **Steam Game Mode и рекомендуемые настройки:**
+   - Войдите в Wi-Fi и Steam.
+   - Правое быстрое меню **QAM** (`•••` / **Guide + A** на геймпаде):
+     - Частота экрана: **`120 Гц`** (или `60 Гц` для автономности);
+     - Фильтр масштабирования: **`ЛИНЕЙН.`** (`2.68 мс/кадр`) или **`РЕЗК.`** (**AMD FSR 1.0**, с нашим Vulkan-слоем всего `5.59 мс/кадр` — ускорен в 2.7× с сохранением оригинальных цветов!);
+     - Профиль Armada: **`Balanced`** (работает на полных `1.79 / 2.42 / 2.96 ГГц` с авто-бустом в играх) или **`Performance`**.
+   - **Горячие клавиши геймпада:** `Guide / Home` — меню Steam; `Guide + A` — быстрое меню QAM; `Guide + X` — экранная клавиатура.
+   - **Режим ПК (KDE Plasma):** *Питание → Переключиться на рабочий стол* (автоповорот на 4 стороны + стилус работают автоматически).
+4. **Доступ по SSH через USB-C и утилиты диагностики:**
+   ```bash
+   # Узнайте имя USB-интерфейса (en10 на macOS, usb0 на Linux)
+   ssh armada@fe80::50:f2ff:fe00:2%en10
+   ```
+   - Логин / пароль по умолчанию: **`armada`** / **`armada`** *(рекомендуется сменить через `passwd`)*.
+   - Мониторинг производительности: `armada-nabu-perf-status`
+   - Мониторинг быстрой зарядки 33 Вт: `armada-nabu-charge-status`
+
+---
+
+## Шаг 4. Обновление ядра и откат на чистый Android
+
+### Быстрое обновление только ядра (игры и настройки Steam сохраняются)
+- **macOS / Linux:** `./flash-dualboot.sh --update-kernel ./armada-nabu.efi`
+- **Windows:** `flash-dualboot.bat` → пункт **`[4]`**
+- *(Либо внутри Armada OS: `sudo cp armada-nabu.efi /boot/efi/EFI/armada/armada-nabu.efi && sync && sudo reboot`)*
+
+### Полный откат обратно на чистый Android
+Переведите планшет в **Fastboot** (**Громкость Вниз + Питание**) и выполните:
+- **macOS / Linux:** `./flash-dualboot.sh --restore ~/Downloads/nabu_armada_backup`
+- **Windows:** `flash-dualboot.bat` → пункт **`[6]`**
+
+Скрипт автоматически восстановит ваш оригинальный `boot_a`/`boot_b` и `esp.img`.
 
 ---
 
 ## Решение частых проблем
 
-- **Windows не видит планшет в `fastboot`:** откройте *Диспетчер устройств* → найдите устройство `Android` с жёлтым значком → *Обновить драйвер* → выберите **Google USB Driver** (*Android Bootloader Interface*).
-- **Ошибка `Required Dual-Boot partitions ('esp' and 'linux' or 'win') were NOT found`:** на вашем планшете ещё нет разделов `esp` и `linux`. Ничего не сломано — выполните **Шаг 1 (Сценарий B)**.
-- **Планшет сразу грузится в Android без меню rEFInd:** возможно, обновилась прошивка Android и перезаписала `boot_a`. Заново примените `boot_a_dbkp.img` из папки бэкапа (`fastboot flash boot_a boot_a_dbkp.img`) или запустите установщик повторно.
-- **Синяя / слишком медленная графика в сторонней игре через Proton:** в свойствах игры не переопределяйте переменную `tu_override_uncached_as_cache_coherent` — она должна оставаться `false` (выставляется глобально автоматически).
-- **Быстрая зарядка 33 Вт:** для полной скорости используйте штатную зарядку Xiaomi 33W или любой USB-PD PPS блок (5–11 В / 3 А). Обычные блоки 5В/9В также заряжают быстрее стока за счёт поднятого лимита PMIC FCC до `3.0 А`.
+- **Windows не видит планшет в `fastboot`:** *Диспетчер устройств* → устройство `Android` с восклицательным знаком → *Обновить драйвер* → **Google USB Driver** (*Android Bootloader Interface*).
+- **После OTA-обновления Android пропало меню rEFInd:** обновление Android перезаписало `boot` (и могло сменить активный слот `_a ↔ _b`). Просто запустите установщик заново или прошейте `boot` после повторного патча DBKP — ваши игры на `linux` не пропадут (для обновления только загрузчика без перепрошивки `linux` см. `armada-nabu-dualboot-efi.tar.gz`).
+- **На AOSP / LineageOS после переразметки Android не загружается в первый раз:** зайдите в TWRP → *Wipe → Format Data* (введите `yes`), чтобы Android пересоздал ключи шифрования FBE под новый размер `userdata`.
+- **Быстрая зарядка 33 Вт:** поддерживается со штатным ЗУ Xiaomi 33W и любыми USB-PD PPS блоками (5–11 В / 3 А); обычные блоки также заряжают быстрее стока благодаря поднятому лимиту PMIC FCC до `3.0 А`.
