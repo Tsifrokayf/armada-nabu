@@ -45,6 +45,12 @@ RUN set -eux; \
         /tmp/nabu-rpm-repo/nabu-tablet-mode-*.rpm \
         /tmp/nabu-rpm-repo/libssc-*.rpm \
         /tmp/nabu-rpm-repo/iio-sensor-proxy-*.rpm; \
+    # Remove stale uncompressed Adreno 640 SQE (0x016ee190) / GMU from xiaomi-nabu-firmware
+    # so the kernel loads qcom-firmware's newer a630_sqe.fw.xz (0x016ee207) & a640_gmu.bin.xz.
+    if test -f /usr/lib/firmware/qcom/a630_sqe.fw.xz; then rm -f /usr/lib/firmware/qcom/a630_sqe.fw; fi; \
+    if test -f /usr/lib/firmware/qcom/a640_gmu.bin.xz; then rm -f /usr/lib/firmware/qcom/a640_gmu.bin; fi; \
+    # Enable FEX-Emu Multiblock JIT (+47% x86/x64 CPU speed on Snapdragon 860; per-app AppConfig still overrides)
+    python3 -c 'import json, pathlib; p=pathlib.Path("/usr/share/fex-emu/Config.json"); d=json.loads(p.read_text()); d.setdefault("Config",{})["Multiblock"]="1"; p.write_text(json.dumps(d,indent=2)+"\n")' 2>/dev/null || true; \
     rm -rf /tmp/nabu-rpm-repo; \
     dnf clean all || true
 
