@@ -379,7 +379,7 @@ for f in flash-dualboot.ps1 flash-dualboot.bat; do
         cp -f "$REPO_ROOT/scripts/$f" "$OUT_DIR/$f"
     fi
 done
-for doc in INSTALL_RU.md README.md; do
+for doc in INSTALL_RU.md INSTALL_EN.md README.md README_EN.md; do
     if [ -f "$REPO_ROOT/$doc" ]; then
         cp -f "$REPO_ROOT/$doc" "$OUT_DIR/$doc"
     fi

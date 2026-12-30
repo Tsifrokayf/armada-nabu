@@ -1,5 +1,7 @@
 # Руководство по установке Armada OS на Xiaomi Pad 5 (`nabu`)
 
+**[English](INSTALL_EN.md) | [Русский](INSTALL_RU.md)**
+
 Это пошаговая инструкция по установке **Armada OS** (SteamOS-подобный ARM64 Linux: **Gamescope + Steam Big Picture + FEX-Emu + Proton ARM64 + Mesa Turnip + KDE Plasma**) на **Xiaomi Pad 5 (`nabu`, 128 ГБ / 256 ГБ)** в режимах:
 - **Dual-Boot** (**Armada OS + любой Android**) — с выбором точного объёма памяти в ГБ;
 - **Triple-Boot** (**Armada OS + Windows 11 + любой Android**) — с автоматическим сохранением загрузчика Windows;

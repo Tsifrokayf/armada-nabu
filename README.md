@@ -1,5 +1,7 @@
 # Armada OS for Xiaomi Pad 5 (`nabu`)
 
+**[English](README_EN.md) | [Русский](README.md)**
+
 Порт **[Armada OS](https://github.com/armada-os/armada)** (SteamOS-подобный ARM64 Linux: **Gamescope + Steam Game Mode + FEX-Emu + Proton ARM64 + Mesa Turnip + KDE Plasma**) на **Xiaomi Pad 5 (`nabu`, Snapdragon 860 / SM8150-AC, Adreno 640, 6 ГБ RAM, 128/256 ГБ UFS 3.1)** с поддержкой **Dual-Boot / Triple-Boot с любой Android-прошивкой (MIUI 12.5–14, HyperOS 1–3, LineageOS, crDroid, PixelOS, AOSP) и Single-Boot (100% диска)**, интерактивным выбором размера раздела в ГБ, глубокой оптимизацией железа и готовыми установщиками.
 
 > **[Подробная инструкция по установке (Windows / macOS / Linux) → INSTALL_RU.md](INSTALL_RU.md)**  
