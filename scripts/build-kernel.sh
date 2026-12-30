@@ -33,22 +33,26 @@ for patch in "$REPO_ROOT"/kernel/patches/*.patch; do
 done
 
 echo "==> Configuring nabu_defconfig + kernel/armada_nabu.config"
-make ARCH=arm64 nabu_defconfig
+MAKE_FLAGS=(ARCH=arm64 "KCFLAGS=-mcpu=cortex-a76 -mtune=cortex-a76")
+if [ "${USE_LLVM:-0}" = "1" ]; then
+    MAKE_FLAGS+=(LLVM=1)
+fi
+make "${MAKE_FLAGS[@]}" nabu_defconfig
 scripts/kconfig/merge_config.sh -m .config "$REPO_ROOT/kernel/armada_nabu.config"
-make ARCH=arm64 olddefconfig
+make "${MAKE_FLAGS[@]}" olddefconfig
 
 # Tag local version cleanly
 scripts/config --set-str CONFIG_LOCALVERSION "-armada-nabu"
-make ARCH=arm64 olddefconfig
+make "${MAKE_FLAGS[@]}" olddefconfig
 
-KVER="$(make -s ARCH=arm64 kernelrelease)"
-echo "==> Building kernel $KVER ($(nproc) jobs)"
-make -j"$(nproc)" ARCH=arm64 Image modules qcom/sm8150-xiaomi-nabu.dtb
+echo "==> Building kernel ($(nproc) jobs, flags: ${MAKE_FLAGS[*]})"
+make -j"$(nproc)" "${MAKE_FLAGS[@]}" Image modules qcom/sm8150-xiaomi-nabu.dtb
 
+KVER="$(make -s "${MAKE_FLAGS[@]}" kernelrelease)"
 echo "==> Staging kernel payload for $KVER"
 rm -rf "$STAGE_DIR"
 mkdir -p "$STAGE_DIR/usr/lib/modules/$KVER/dtb/qcom"
-make ARCH=arm64 INSTALL_MOD_PATH="$STAGE_DIR/usr" INSTALL_MOD_STRIP=1 modules_install
+make "${MAKE_FLAGS[@]}" INSTALL_MOD_PATH="$STAGE_DIR/usr" INSTALL_MOD_STRIP=1 modules_install
 
 # Remove build/source symlinks (container does not need build tree)
 rm -f "$STAGE_DIR/usr/lib/modules/$KVER/build" "$STAGE_DIR/usr/lib/modules/$KVER/source"

@@ -3,11 +3,11 @@
     "cores": "big",
     "fexProfile": "fast",
     "gamescopeCores": "little",
-    "gamescopeNice": -20,
+    "gamescopeNice": -15,
     "gamescopeVulkanRealtime": true,
     "hdr": "game",
     "nice": -10,
-    "scheduler": "cosmos",
+    "scheduler": "eevdf",
     "thunks": {
       "Vulkan": true,
       "GL": true,

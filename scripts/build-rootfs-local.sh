@@ -79,10 +79,12 @@ echo "==> [3/7] Installing Xiaomi Pad 5 Armada device profile, PPS fast-charge d
 cp -a /repo/system_files/. /
 chmod 0755 \
     /usr/libexec/armada/armada-nabu-ppsd \
+    /usr/libexec/armada/armada-nabu-isolator \
     /usr/libexec/armada/armada-usbgadget \
     /usr/libexec/armada/nabu-touch-matrix \
     /usr/libexec/nabu/nabu-uki-regenerate \
     /usr/bin/armada-nabu-charge-status \
+    /usr/bin/armada-nabu-perf-status \
     /usr/bin/steam-now
 chmod 0440 /etc/sudoers.d/99-armada-nabu-touch
 setcap cap_sys_nice=eip /usr/bin/gamescope 2>/dev/null || true
@@ -106,7 +108,7 @@ if "SM8150)" not in txt:
         : "${ARMADA_LITTLE_CORES=0-3}"
         : "${ARMADA_BIG_CORES=4-7}"
         : "${ARMADA_PRIME_CORES=7}"
-        : "${ARMADA_IRQ_CORES=}"
+        : "${ARMADA_IRQ_CORES=0-3}"
         : "${ARMADA_GPU_STOCK_MAX_MHZ:=692}"
         ;;
 """
@@ -164,6 +166,7 @@ systemctl enable \
     nabu-dsp-boot.service \
     nabu-tablet-mode.service \
     armada-nabu-ppsd.service \
+    armada-nabu-isolator.service \
     armada-usbgadget.service \
     sshd.service \
     NetworkManager.service \

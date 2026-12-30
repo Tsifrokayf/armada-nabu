@@ -1,0 +1,17 @@
+[Unit]
+Description=Armada-NabuSuper Game Core Isolation & Hardware Boost Daemon
+After=armada-powerd.service armada-control.service
+Wants=armada-powerd.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/libexec/armada/armada-nabu-isolator
+Restart=always
+RestartSec=3
+AllowedCPUs=0-3
+Nice=5
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6
+
+[Install]
+WantedBy=multi-user.target

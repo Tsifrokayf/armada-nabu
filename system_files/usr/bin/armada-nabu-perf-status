@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+echo "=== Armada-NabuSuper Isolation & Performance Status ==="
+if [ -r /run/armada/nabu-isolator.json ]; then
+  cat /run/armada/nabu-isolator.json
+else
+  echo "(isolator status file not found)"
+fi
+
+echo ""
+echo "=== CPU Clusters (LITTLE 0-3 | Big 4-6 | Prime 7) ==="
+for p in 0 4 7; do
+  d="/sys/devices/system/cpu/cpufreq/policy${p}"
+  [ -d "$d" ] || continue
+  printf "  policy%-1s: gov=%-10s cur=%4d MHz  min=%4d MHz  max=%4d MHz  rate_limit=%s us\n" \
+    "$p" \
+    "$(cat "$d/scaling_governor")" \
+    "$(( $(cat "$d/scaling_cur_freq") / 1000 ))" \
+    "$(( $(cat "$d/scaling_min_freq") / 1000 ))" \
+    "$(( $(cat "$d/scaling_max_freq") / 1000 ))" \
+    "$(cat "$d/schedutil/rate_limit_us" 2>/dev/null || echo -)"
+done
+
+echo ""
+echo "=== GPU Adreno 640 & UFS 3.1 ==="
+g="/sys/class/devfreq/2c00000.gpu"
+if [ -d "$g" ]; then
+  printf "  GPU: gov=%-15s cur=%3d MHz  min=%3d MHz  max=%3d MHz  poll=%s ms\n" \
+    "$(cat "$g/governor")" \
+    "$(( $(cat "$g/cur_freq") / 1000000 ))" \
+    "$(( $(cat "$g/min_freq") / 1000000 ))" \
+    "$(( $(cat "$g/max_freq") / 1000000 ))" \
+    "$(cat "$g/polling_interval")"
+fi
+u="/sys/class/devfreq/1d84000.ufshc"
+uh="/sys/devices/platform/soc@0/1d84000.ufshc"
+if [ -d "$u" ]; then
+  printf "  UFS: cur=%3d MHz  min=%3d MHz  clkgate=%s  hibern8=%s  sda_sched=%s\n" \
+    "$(( $(cat "$u/cur_freq") / 1000000 ))" \
+    "$(( $(cat "$u/min_freq") / 1000000 ))" \
+    "$(cat "$uh/clkgate_enable" 2>/dev/null || echo -)" \
+    "$(cat "$uh/auto_hibern8" 2>/dev/null || echo -)" \
+    "$(cat /sys/block/sda/queue/scheduler 2>/dev/null || echo -)"
+fi
+
+echo ""
+echo "=== IRQs, Workqueues & Network ==="
+printf "  IRQ default mask : %s   Workqueue mask: %s\n" \
+  "$(cat /proc/irq/default_smp_affinity 2>/dev/null || echo -)" \
+  "$(cat /sys/devices/virtual/workqueue/cpumask 2>/dev/null || echo -)"
+printf "  TCP congestion   : %s   qdisc: %s\n" \
+  "$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || echo -)" \
+  "$(sysctl -n net.core.default_qdisc 2>/dev/null || echo -)"
+
+echo ""
+echo "=== Process Placement (PSR = active CPU core, NI = nice) ==="
+printf "  %-7s %-4s %-4s %-8s %-6s %s\n" "PID" "PSR" "NI" "CPUS" "%CPU" "COMMAND"
+for p in $(pgrep -f "gamescope-wl|Xwayland|steamwebhelper|steam|pipewire|wineserver|\.exe|FEX" | head -25); do
+  [ -r "/proc/$p/stat" ] || continue
+  comm=$(cat "/proc/$p/comm" 2>/dev/null || continue)
+  psr=$(awk '{print $39}' "/proc/$p/stat" 2>/dev/null || echo -)
+  ni=$(awk '{print $19}' "/proc/$p/stat" 2>/dev/null || echo -)
+  cpus=$(awk '/Cpus_allowed_list/{print $2}' "/proc/$p/status" 2>/dev/null || echo -)
+  pcpu=$(ps -p "$p" -o %cpu= 2>/dev/null | tr -d ' ' || echo -)
+  printf "  %-7s %-4s %-4s %-8s %-6s %s\n" "$p" "$psr" "$ni" "$cpus" "$pcpu" "$comm"
+done

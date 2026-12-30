@@ -4,20 +4,28 @@
 
 ## Что сделано и улучшено относительно апстрима
 
-1. **Улучшенное mainline-ядро Linux 7.4 (`7.4.0-armada-nabu`)**:
+1. **Улучшенное mainline-ядро Linux 7.4 — NabuSuper Edition (`7.4.0-armada-nabu+`)**:
    - Основано на [Kumar-Jy/linux](https://github.com/Kumar-Jy/linux) (`nabu/7.4.y`) с поддержкой всего железа `nabu` (2.5K 120 Гц NT36523, тач + стилус, Adreno 640 + Mesa Turnip Vulkan 1.3, 4 динамика CS35L41 с DSP-защитой PipeWire, Wi-Fi/BT WCN3990, Iris VA-API, датчики SSC, s2idle).
-   - **Разгон GPU Adreno 640 + память DDR** (`0002-arm64-dts-qcom-sm8150-nabu-gpu-692mhz-max-ddr-bw.patch`):
-     - Добавлена стабильная частота **`692 МГц`** (`TURBO = 0x180`, проверена под длительной нагрузкой без единого GMU hangcheck).
-     - Поднят лимит пропускной способности LPDDR4X для GPU с `6.22 ГБ/с` до **`8.37 ГБ/с`** (`+35%` ПСП, 2092 МГц).
+   - **Портированы оптимизации из Android-ядра NabuSuper**:
+     - Вырезан отладочный и трассировочный оверхед апстримного `nabu_defconfig` (`FTRACE`, `FUNCTION_TRACER`, `IRQSOFF_TRACER`, `SCHED_TRACER`, `STACK_TRACER`, `FTRACE_SYSCALLS`, `SLUB_DEBUG`, `DYNAMIC_DEBUG`, `ATH10K_DEBUG`, `PM_DEBUG`) и отсутствующее железо (`WWAN`, `MHI`, `ENA_ETHERNET`, `RC_CORE`, `MTD`, `DVB`) — ядро заметно легче и быстрее на системных вызовах FEX/Proton/DXVK.
+     - Сборка под микроархитектуру Kryo 485 / Cortex-A76 (`-mcpu=cortex-a76 -mtune=cortex-a76`, `ARM64_LSE_ATOMICS`, `CC_OPTIMIZE_FOR_PERFORMANCE`).
+     - Сеть: **TCP BBR** по умолчанию + планировщики очередей **`FQ` / `FQ-CoDel`**.
+     - **Разгон GPU Adreno 640 + память DDR + AdrenoBoost** (`0002`, `0003`, `0004`):
+       - Стабильные **`692 МГц`** (`TURBO = 0x180`, 0 hangcheck) + пропускная способность LPDDR4X для GPU **`8.37 ГБ/с`** (`+35%`, 2092 МГц).
+       - Портированный `AdrenoBoost` / быстрый devfreq (`polling_ms = 15 мс`, `upthreshold = 35%`, `downdifferential = 15%`, удержание частоты перед idle `50 мс` вместо `1 мс`) и пассивный термопорог GPU **`90°C`** (на уровне CPU, критический `110°C` не тронут).
    - **Быстрая зарядка (до 33 Вт)**:
      - Аппаратная помпа **LN8000 2:1** (`qcom-bms` + `qcom-bms-ln8000`) + **USB-PD 9V/3A & PPS 5–12V/3A (33 Вт)** + встроенный демон **`armada-nabu-ppsd`**, динамически ведущий напряжение PPS `2 × Vbat + 0.35 В` с термо- и CV-контролем.
      - Патч `0001-qcom-smb5-fast-charge-3a-and-faster-pd-ramp.patch`: поднят PMIC FCC с `1.95 А` до **`3.0 А`** (+54% скорости на обычных зарядках/при низком заряде) и ускорен fallback APSD для USB-PD с `15 с` до **`3 с`**.
      - Поддержка лимита заряда (`charge_control_end_threshold`) и телеметрии `armada-nabu-charge-status`.
-   - **Оверлей конфига ядра под Armada/Steam/FEX**: `CONFIG_SCHED_CLASS_EXT` (`scx_cosmos`), `DEBUG_INFO_BTF`, `USERFAULTFD`, `SECCOMP_FILTER`, `BINFMT_MISC`, `UHID`/`UINPUT`, полный набор драйверов геймпадов (Steam, DualSense/DS4, Xbox `xpad`, Nintendo Switch, Logitech), ZRAM ZSTD (`5.3 ГБ`), USB-C ECM/RNDIS gadget, `exfat`/`ntfs3`.
-2. **Оптимизация игр и эмуляции (FEX + Proton + Gamescope)**:
-   - Снято занижение частот CPU в профиле `balanced` (`schedutil` на полные **`1.79 / 2.42 / 2.96 ГГц`** вместо дефолтного `conservative` с урезанием до 1.92/2.23 ГГц).
-   - Игровой профиль `/etc/armada/game-tweaks.json` под SM8150-AC: привязка игр к мощным ядрам **`4-7` (Big+Prime)** + `wineTopology`, вынос Gamescope на малые ядра **`0-3`**, **`FEX Fast` (`TSOEnabled=0`)**, планировщик **`scx_cosmos`**, `nice=-10`, `cap_sys_nice=eip` на `gamescope`.
-   - Профиль устройства `/usr/lib/armada/devices/xiaomi-nabu.conf` с `ARMADA_GPU_STOCK_MAX_MHZ=692` и исправленный `device-quirks` для UEFI DMI (`"Pad 5"`).
+   - **Оверлей конфига под Armada/Steam/FEX**: `CONFIG_SCHED_CLASS_EXT` + `DEBUG_INFO_BTF`, `USERFAULTFD`, `SECCOMP_FILTER`, `BINFMT_MISC`, `UHID`/`UINPUT`, полный набор драйверов геймпадов (Steam, DualSense/DS4, Xbox `xpad`, Nintendo Switch, Logitech), ZRAM ZSTD (`5.3 ГБ`) + MGLRU, USB-C ECM/RNDIS gadget, `exfat`/`ntfs3`, `/proc/config.gz`.
+2. **Жёсткая изоляция ядер и игровая оптимизация (`armada-nabu-isolator`)**:
+   - **Игры строго на мощных ядрах Big+Prime (`4–7`, `2.42 / 2.96 ГГц`)** — никогда не попадают на слабые A55 `0–3` (емкость `294` против `837/1024`), с `WINE_CPU_TOPOLOGY`, `FEX Fast` (`TSOEnabled=0`), `EEVDF`, `nice=-10` и `ionice BE 0`.
+   - **Полная разгрузка ОС и фона на малые ядра (`0–3`, `1.79 ГГц`)**:
+     - Постоянно на `0–3`: все аппаратные прерывания (`ARMADA_IRQ_CORES=0-3`), unbound kernel workqueues (`cpumask=0f`), весь `system.slice`, `pipewire` / `pipewire-pulse` / `wireplumber`.
+     - Во время игры на `0–3`: `gamescope-wl` (`nice=-15`), `Xwayland` (`nice=-5`), `steam` (`nice=5`), все 8 процессов `steamwebhelper` (`nice=10`, idle I/O).
+     - Плюс активный игровой буст железа (полки CPU `1.29/1.40 ГГц`, `rate_limit_us=500`, GPU полка `499 МГц` / `10 мс`, UFS 3.1 `300 МГц` без `clkgate`/`hibern8` и мягкое сжатие `system.slice` в ZSTD ZRAM) с **15-секундным дебаунсом** возврата в тихий режим при выходе из игры.
+   - Очередь UFS 3.1 (`scheduler=none`, `rq_affinity=2`, `read_ahead_kb=256`), VM/sysctl (`vfs_cache_pressure=50`, `compaction_proactiveness=0`, `sched_autogroup_enabled=0`), Hi-Res PipeWire (`44.1–192 кГц`) и утилита диагностики `armada-nabu-perf-status`.
+   - Снято занижение частот CPU в профиле `balanced` (`schedutil` на полные **`1.79 / 2.42 / 2.96 ГГц`** вместо дефолтного `conservative`).
 3. **Экран, тачскрин и датчики (Gamescope + KDE Plasma)**:
    - Альбомная ориентация `2560x1600@120Hz` (`--force-orientation right --custom-refresh-rates 60,120 --fake-output-mm 236x148`) в Steam Game Mode.
    - Динамический хук `nabu-touch-matrix` (`gamescope-session-plus@.service.d/99-nabu-touch-matrix.conf`): применяет матрицу поворота SPI-тача (`0 1 0 -1 0 1`) на время сессии Gamescope и автоматически снимает её при переходе в KDE Plasma Desktop, чтобы работала полноценная 4-сторонняя автоповоротная ориентация.
