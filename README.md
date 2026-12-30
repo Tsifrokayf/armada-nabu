@@ -46,6 +46,10 @@
    - Динамический хук `nabu-touch-matrix` (`gamescope-session-plus@.service.d/99-nabu-touch-matrix.conf`): применяет матрицу поворота SPI-тача (`0 1 0 -1 0 1`) на время сессии Gamescope и автоматически снимает её при переходе в KDE Plasma Desktop, чтобы работала полноценная 4-сторонняя автоповоротная ориентация.
    - Исправленный стек датчиков (`hexagonrpcd-sdsp` с drop-in `10-nabu-slpi.conf` + `libssc-0.4.4-3` + `iio-sensor-proxy-3.9-7`): активны акселерометр, датчик освещённости и приближения.
    - **Исправлен слабый приём Wi-Fi (WCN3990 / `ath10k_snoc`)**: сервис `armada-nabu-wifi-bdf` автоматически извлекает заводскую RF-калибровку Xiaomi Pad 5 (`bd_k82g.bin`) из раздела `modem_a` устройства и упаковывает её в `board-2.bin` + задаёт регдомен в `99-nabu-wifi.conf` (`+12 дБм` к уровню сигнала и `23 dBm` TX power вместо generic `linux-firmware`).
+   - **Низкая задержка Bluetooth-геймпадов (WCN3990 + BlueZ + `hidp`)**:
+     - Отключён L2CAP ERTM (`options bluetooth disable_ertm=1`), Classic BR/EDR HID переведён с userspace `uhid` прямо в ядро (`UserspaceHID=false` → `hidp.ko`), для BLE-геймпадов выставлен минимальный интервал опроса `7.5 мс` (`Min/MaxConnectionInterval=6`, `ConnectionLatency=0`, `NotifyMultiple=false`).
+     - `bluetooth.service` и `inputplumber.service` защищены от выгрузки в ZRAM (`MemorySwapMax=0`, `MemoryLow=32M`, `Nice=-10`).
+     - При подключении любого Bluetooth HID-устройства `armada-nabu-isolator` автоматически выключает энергосберегающий **HCI Sniff/Hold** (`LinkPolicy=0x0001`, `Exit Sniff Mode`) и продлевает таймер сна UART Qualcomm IBS (`tx_idle_delay=60 с`, `wake_retrans=10 мс`), возвращая энергосбережение при отключении геймпада.
    - USB-C Ethernet gadget + `sshd` для диагностики по кабелю, `0` упавших systemd-юнитов.
 4. **Dual-Boot с HyperOS 3 (`rEFInd + DBKP`)**:
    - Не трогает `userdata` (HyperOS 3) и `vendor_boot_a` (сохраняет кастомный DTB Android).

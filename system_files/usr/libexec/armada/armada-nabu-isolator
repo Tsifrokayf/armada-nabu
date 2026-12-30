@@ -22,9 +22,13 @@ Ported from NabuSuper Android kernel/optimizer philosophy and tailored for Armad
 """
 
 import ctypes
+import fcntl
 import json
 import os
+import select
 import signal
+import socket
+import struct
 import sys
 import time
 from pathlib import Path
@@ -50,6 +54,15 @@ GPU_DEVFREQ = Path("/sys/class/devfreq/2c00000.gpu")
 UFS_HOST = Path("/sys/devices/platform/soc@0/1d84000.ufshc")
 UFS_DEVFREQ = Path("/sys/class/devfreq/1d84000.ufshc")
 CPUFREQ = Path("/sys/devices/system/cpu/cpufreq")
+BT_ERTM_PARAM = Path("/sys/module/bluetooth/parameters/disable_ertm")
+BT_IBS_DIR = Path("/sys/kernel/debug/bluetooth/hci0/ibs")
+HID_DEVICES_DIR = Path("/sys/bus/hid/devices")
+
+AF_BLUETOOTH = 31
+BTPROTO_HCI = 1
+SOL_HCI = 0
+HCI_FILTER = 2
+HCIGETCONNLIST = 0x800448D4
 
 # Processes that must ALWAYS be offloaded to LITTLE cores 0-3 while gaming
 UI_OFFLOAD_NICE = {
@@ -213,6 +226,126 @@ def apply_static_baseline() -> None:
 
     # Responsive default GPU polling (20ms idle instead of 50ms)
     write_text(GPU_DEVFREQ / "polling_interval", "20")
+
+    # Ensure Bluetooth L2CAP ERTM is disabled for BR/EDR gamepads
+    if BT_ERTM_PARAM.exists():
+        write_text(BT_ERTM_PARAM, "Y")
+
+
+def _bt_hci_cmd(sock: socket.socket, ogf: int, ocf: int, params: bytes = b"") -> bytes | None:
+    opcode = (ogf << 10) | ocf
+    sock.send(struct.pack("<BHB", 1, opcode, len(params)) + params)
+    deadline = time.monotonic() + 0.25
+    while time.monotonic() < deadline:
+        rem = max(0.01, deadline - time.monotonic())
+        r, _, _ = select.select([sock], [], [], rem)
+        if not r:
+            return None
+        data = sock.recv(512)
+        if len(data) >= 6 and data[0] == 4 and data[1] == 0x0E:
+            if struct.unpack_from("<H", data, 4)[0] == opcode:
+                return data[6:]
+        if len(data) >= 6 and data[0] == 4 and data[1] == 0x0F:
+            # Command Status event (used by Exit Sniff Mode)
+            if struct.unpack_from("<H", data, 5)[0] == opcode:
+                return data[3:]
+    return None
+
+
+def _bt_active_acl_handles() -> list[int]:
+    handles: list[int] = []
+    sock = None
+    try:
+        sock = socket.socket(AF_BLUETOOTH, socket.SOCK_RAW, BTPROTO_HCI)
+        buf = bytearray(4 + 16 * 32)
+        struct.pack_into("<HH", buf, 0, 0, 16)
+        fcntl.ioctl(sock.fileno(), HCIGETCONNLIST, buf)
+        _, cnt = struct.unpack_from("<HH", buf, 0)
+        for i in range(min(cnt, 16)):
+            off = 4 + i * 32
+            handle, = struct.unpack_from("<H", buf, off)
+            ctype = buf[off + 8]
+            # ctype == 1 -> ACL_LINK (BR/EDR)
+            if ctype == 1:
+                handles.append(handle)
+    except OSError:
+        pass
+    finally:
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+    return handles
+
+
+def _bt_apply_link_policy(handles: list[int], policy: int, exit_sniff: bool) -> bool:
+    sock = None
+    try:
+        sock = socket.socket(AF_BLUETOOTH, socket.SOCK_RAW, BTPROTO_HCI)
+        sock.bind((0,))
+        flt = struct.pack("<IIIHH", (1 << 4), 0xFFFFFFFF, 0xFFFFFFFF, 0, 0)
+        sock.setsockopt(SOL_HCI, HCI_FILTER, flt)
+        # Write Default Link Policy Settings (OGF=0x02, OCF=0x000F)
+        _bt_hci_cmd(sock, 0x02, 0x000F, struct.pack("<H", policy))
+        for h in handles:
+            # Write Link Policy Settings (OGF=0x02, OCF=0x000D)
+            _bt_hci_cmd(sock, 0x02, 0x000D, struct.pack("<HH", h, policy))
+            if exit_sniff:
+                # Exit Sniff Mode (OGF=0x02, OCF=0x0004) — safe no-op if already Active
+                _bt_hci_cmd(sock, 0x02, 0x0004, struct.pack("<H", h))
+        return True
+    except OSError:
+        return False
+    finally:
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+
+def has_bt_hid_device() -> bool:
+    try:
+        for entry in os.listdir(HID_DEVICES_DIR):
+            if entry.startswith("0005:"):
+                return True
+    except OSError:
+        pass
+    return False
+
+
+def update_bt_low_latency(bt_state: dict) -> tuple[bool, list[int]]:
+    """Disable HCI Sniff/Hold and WCN3990 IBS UART sleep while a BT HID device is connected."""
+    present = has_bt_hid_device()
+    if present:
+        handles = _bt_active_acl_handles()
+        hset = frozenset(handles)
+        if not bt_state["active"] or hset != bt_state["handles"]:
+            if BT_ERTM_PARAM.exists():
+                write_text(BT_ERTM_PARAM, "Y")
+            if BT_IBS_DIR.is_dir():
+                write_text(BT_IBS_DIR / "tx_idle_delay", "60000")
+                write_text(BT_IBS_DIR / "wake_retrans", "10")
+            # 0x0001 = ROLE_SWITCH only (disables HOLD=0x02, SNIFF=0x04, PARK=0x08)
+            _bt_apply_link_policy(handles, 0x0001, exit_sniff=True)
+            bt_state["active"] = True
+            bt_state["handles"] = hset
+            print(
+                f"armada-nabu-isolator: BT HID low-latency active (handles={sorted(handles)}, SNIFF/HOLD off, IBS=60s)",
+                flush=True,
+            )
+        return True, sorted(handles)
+
+    if bt_state["active"]:
+        if BT_IBS_DIR.is_dir():
+            write_text(BT_IBS_DIR / "tx_idle_delay", "2000")
+            write_text(BT_IBS_DIR / "wake_retrans", "100")
+        _bt_apply_link_policy([], 0x0007, exit_sniff=False)
+        bt_state["active"] = False
+        bt_state["handles"] = frozenset()
+        print("armada-nabu-isolator: BT HID disconnected, restored default IBS/Sniff policy", flush=True)
+    return False, []
 
 
 def discover_games() -> tuple[set[int], list[str], str]:
@@ -417,6 +550,8 @@ def offload_background_ui(game_pids: set[int]) -> int:
 def restore_ui_processes() -> None:
     """Return Steam, steamwebhelper, Xwayland, Plasma back to all cores 0-7 when idle."""
     restore_specs = {
+        "gamescope": (-15, None),
+        "gamescope-wl": (-15, None),
         "Xwayland": (-10, None),
         "steam": (0, (IOPRIO_CLASS_BE, 4)),
         "steamwebhelper": (0, (IOPRIO_CLASS_BE, 4)),
@@ -515,6 +650,8 @@ def write_status(
     prime_comm: str = "",
     prime_pct: float = 0.0,
     prime_exclusive: bool = False,
+    bt_lowlat: bool = False,
+    bt_handles: list[int] | None = None,
 ) -> None:
     payload = {
         "mode": mode,
@@ -528,6 +665,8 @@ def write_status(
         "prime_cpu_pct": round(prime_pct, 1),
         "prime_exclusive": prime_exclusive,
         "background_cores": "0-3",
+        "bt_hid_lowlat": bt_lowlat,
+        "bt_acl_handles": bt_handles or [],
         "debounce_remaining_s": round(max(0.0, debounce_left), 1),
         "updated_at": int(time.time()),
     }
@@ -559,14 +698,16 @@ def main() -> int:
     last_source = "none"
     prev_tid_ticks: dict[int, int] = {}
     prime_tid = 0
+    bt_state: dict = {"active": False, "handles": frozenset()}
 
-    print("armada-nabu-isolator: started (Big+Prime 4-7 for games + dynamic Prime 7 steering, LITTLE 0-3 for OS/UI/IRQ)", flush=True)
+    print("armada-nabu-isolator: started (Big+Prime 4-7 for games + dynamic Prime 7 steering, LITTLE 0-3 for OS/UI/IRQ, BT HID low-latency)", flush=True)
     write_status("NORMAL", set(), [], "none", 0.0)
 
     while running:
         now = time.monotonic()
         dt = now - last_poll_ts
         last_poll_ts = now
+        bt_lowlat, bt_handles = update_bt_low_latency(bt_state)
         game_pids, labels, source = discover_games()
 
         if game_pids:
@@ -592,7 +733,7 @@ def main() -> int:
             pin_game_pids(game_pids, prime_tid, prime_excl)
             offload_background_ui(game_pids)
             apply_game_hw_boost()
-            write_status("GAME", game_pids, labels, source, 0.0, prime_tid, prime_comm, prime_pct, prime_excl)
+            write_status("GAME", game_pids, labels, source, 0.0, prime_tid, prime_comm, prime_pct, prime_excl, bt_lowlat, bt_handles)
         else:
             prev_tid_ticks.clear()
             prime_tid = 0
@@ -600,18 +741,23 @@ def main() -> int:
                 elapsed = now - last_game_seen
                 if elapsed < EXIT_DEBOUNCE_SEC:
                     # Stay boosted during 15s debounce to prevent loading/restart stutters
-                    write_status("GAME_COOLDOWN", set(), last_labels, last_source, EXIT_DEBOUNCE_SEC - elapsed)
+                    write_status("GAME_COOLDOWN", set(), last_labels, last_source, EXIT_DEBOUNCE_SEC - elapsed, 0, "", 0.0, False, bt_lowlat, bt_handles)
                 else:
                     mode = "NORMAL"
                     print("armada-nabu-isolator: -> NORMAL mode (15s debounce elapsed)", flush=True)
                     restore_ui_processes()
                     restore_idle_hw()
-                    write_status("NORMAL", set(), [], "none", 0.0)
+                    write_status("NORMAL", set(), [], "none", 0.0, 0, "", 0.0, False, bt_lowlat, bt_handles)
             else:
-                write_status("NORMAL", set(), [], "none", 0.0)
+                write_status("NORMAL", set(), [], "none", 0.0, 0, "", 0.0, False, bt_lowlat, bt_handles)
 
         time.sleep(POLL_INTERVAL_SEC)
 
+    if bt_state["active"]:
+        if BT_IBS_DIR.is_dir():
+            write_text(BT_IBS_DIR / "tx_idle_delay", "2000")
+            write_text(BT_IBS_DIR / "wake_retrans", "100")
+        _bt_apply_link_policy([], 0x0007, exit_sniff=False)
     restore_ui_processes()
     restore_idle_hw()
     print("armada-nabu-isolator: stopped, restored idle clocks & affinity", flush=True)
