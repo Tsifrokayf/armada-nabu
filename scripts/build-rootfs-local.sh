@@ -25,11 +25,12 @@ echo "==> Single-pass Armada OS (Xiaomi Pad 5) build + ext4 export"
 echo "    Base image : $BASE_IMAGE"
 echo "    Output dir : $OUT_DIR"
 
-docker run --rm --privileged --platform linux/arm64 \
+docker run --rm -i --privileged --platform linux/arm64 \
+  -e OUTPUT_FORMAT="${OUTPUT_FORMAT:-simg}" \
   -v "$REPO_ROOT:/repo:ro" \
   -v "$FEDORA_REF_DIR:/fedora-ref:ro" \
   -v "$OUT_DIR:/out" \
-  "$BASE_IMAGE" bash -c '
+  "$BASE_IMAGE" bash -s <<'CONTAINER_EOF'
 set -euxo pipefail
 
 KVER="$(tr -d "\r\n" < /repo/build/kernel/kernel-release.txt)"
@@ -73,7 +74,14 @@ rpm -Uvh --nodeps --nosignature \
     /repo/build/nabu-rpm-repo/nabu-tablet-mode-*.rpm \
     /repo/build/nabu-rpm-repo/libssc-*.rpm \
     /repo/build/nabu-rpm-repo/iio-sensor-proxy-*.rpm
+# Remove stale uncompressed Adreno 640 SQE (0x016ee190) / GMU from xiaomi-nabu-firmware
+# so the kernel loads qcom-firmware's newer a630_sqe.fw.xz (0x016ee207) & a640_gmu.bin.xz.
+if test -f /usr/lib/firmware/qcom/a630_sqe.fw.xz; then rm -f /usr/lib/firmware/qcom/a630_sqe.fw; fi
+if test -f /usr/lib/firmware/qcom/a640_gmu.bin.xz; then rm -f /usr/lib/firmware/qcom/a640_gmu.bin; fi
+# Enable FEX-Emu Multiblock JIT (+29-47% x86/x64 CPU speed on Snapdragon 860; per-app AppConfig still overrides)
+python3 -c 'import json, pathlib; p=pathlib.Path("/usr/share/fex-emu/Config.json"); d=json.loads(p.read_text()); d.setdefault("Config",{})["Multiblock"]="1"; p.write_text(json.dumps(d,indent=2)+"\n")'
 dnf clean all || true
+rm -rf /var/cache/dnf/* /var/cache/libdnf5/* 2>/dev/null || true
 
 echo "==> [3/7] Installing Xiaomi Pad 5 Armada device profile, PPS fast-charge daemon & system files"
 cp -a /repo/system_files/. /
@@ -93,7 +101,7 @@ chmod 0440 /etc/sudoers.d/99-armada-nabu-touch
 setcap cap_sys_nice=eip /usr/bin/gamescope 2>/dev/null || true
 
 echo "==> [4/7] Patching Armada device-env & power-profiles.conf for Xiaomi Pad 5 (SM8150-AC)"
-python3 - <<PY
+python3 - <<'PY'
 from pathlib import Path
 
 de = Path("/usr/libexec/armada/device-env")
@@ -197,11 +205,29 @@ for u in \
     systemctl mask "$u" 2>/dev/null || true
 done
 
-echo "==> [6/7] Generating Unified Kernel Image (armada-nabu.efi)"
+echo "==> [6/7] Generating Unified Kernel Image (armada-nabu.efi) & auditing baked optimizations"
 /usr/libexec/nabu/nabu-uki-regenerate "${KVER}"
 test -s /boot/efi/EFI/armada/armada-nabu.efi
 cp -f /boot/efi/EFI/armada/armada-nabu.efi /out/armada-nabu.efi
 ls -lh /out/armada-nabu.efi
+
+# Self-check all critical Xiaomi Pad 5 optimizations before exporting rootfs
+test -f /usr/lib/firmware/qcom/a630_sqe.fw.xz
+test ! -f /usr/lib/firmware/qcom/a630_sqe.fw
+test -x /usr/lib64/libVkLayer_armada_nabu_gs_opt.so
+test -x /usr/libexec/armada/gamescope-nabu
+test -x /usr/libexec/armada/armada-nabu-isolator
+test -x /usr/libexec/armada/armada-nabu-wifi-bdf
+test -x /usr/libexec/armada/armada-nabu-ppsd
+test -f /etc/udev/rules.d/60-media.rules
+test -f /etc/udev/rules.d/61-armada-nabu-bt-hidraw.rules
+test -f /etc/tmpfiles.d/90-armada-nabu-mm.conf
+test -f /etc/systemd/system/user-.slice.d/90-armada-nabu-tasks.conf
+test -f /etc/wireplumber/wireplumber.conf.d/60-nabu-bluez-hq.conf
+test -f "/usr/lib/modules/${KVER}/kernel/drivers/nvmem/nvmem_qcom-spmi-sdam.ko"
+grep -q '"Multiblock": "1"' /usr/share/fex-emu/Config.json
+grep -q "audit=0" /etc/kernel/cmdline
+echo "    All Xiaomi Pad 5 optimizations verified in image tree!"
 
 # Remove initramfs copy from /boot (already embedded inside UKI) and prune non-nabu firmware
 rm -f "/boot/initramfs-${KVER}.img"
@@ -217,7 +243,7 @@ fi
 rm -rf /boot/efi
 mkdir -p /boot/efi /var/mnt/vendor/persist
 
-cat > /etc/fstab <<EOF
+cat > /etc/fstab <<'EOF'
 PARTLABEL=linux   /                   ext4  defaults,noatime,x-systemd.growfs  0 1
 PARTLABEL=esp     /boot/efi           vfat  umask=0077,nofail                  0 2
 PARTLABEL=persist /mnt/vendor/persist ext4  ro,noatime,nofail                  0 0
@@ -228,7 +254,7 @@ if [ -f /etc/selinux/config ]; then
 fi
 
 for svc in steamos-update steamos-select-branch; do
-    cat > "/usr/bin/$svc" <<EOF
+    cat > "/usr/bin/$svc" <<'EOF'
 #!/usr/bin/env bash
 echo "Armada-Nabu Dual-Boot uses a plain ext4 rootfs; download the latest release from github.com/Tsifrokayf/armada-nabu to upgrade." >&2
 exit 1
@@ -237,14 +263,14 @@ EOF
 done
 
 mkdir -p /etc/ssh/sshd_config.d
-cat > /etc/ssh/sshd_config.d/50-armada-nabu.conf <<EOF
+cat > /etc/ssh/sshd_config.d/50-armada-nabu.conf <<'EOF'
 PasswordAuthentication yes
 PermitRootLogin yes
 EOF
 
 if grep -q "^armada:" /etc/passwd; then
     HASH="$(openssl passwd -6 armada)"
-    python3 - /etc/shadow "$HASH" <<PY
+    python3 - /etc/shadow "$HASH" <<'PY'
 import sys
 p, h = sys.argv[1], sys.argv[2]
 lines = open(p).read().splitlines()
@@ -264,10 +290,15 @@ cp -f /repo/system_files/etc/xdg/kwinoutputconfig.json /var/home/armada/.config/
 chown -R 1000:1000 /var/home/armada/.config 2>/dev/null || true
 
 echo "==> [7/7] Creating sparse ext4 rootfs, copying tree, packaging rEFInd/DBKP & shrinking"
-ROOTFS=/out/armada-nabu-rootfs.img
+OUTPUT_FORMAT="${OUTPUT_FORMAT:-simg}"
+if [ "$OUTPUT_FORMAT" = "zst-parts" ]; then
+    ROOTFS=/tmp/armada-nabu-rootfs.raw.img
+else
+    ROOTFS=/out/armada-nabu-rootfs.img
+fi
 MNT=/tmp/armada_mnt
 EFI_STAGE=/tmp/efi_stage
-rm -rf "$ROOTFS" "$MNT" "$EFI_STAGE"
+rm -rf "$ROOTFS" "$MNT" "$EFI_STAGE" /out/armada-nabu-rootfs.img.zst.part.*
 mkdir -p "$MNT" "$EFI_STAGE"
 
 truncate -s 16G "$ROOTFS"
@@ -294,7 +325,7 @@ chmod 1777 "$MNT/tmp"
 
 # Replace Docker bind-mounted network files cleanly inside target rootfs
 printf "armada-nabu\n" > "$MNT/etc/hostname"
-cat > "$MNT/etc/hosts" <<EOF
+cat > "$MNT/etc/hosts" <<'EOF'
 127.0.0.1   localhost localhost.localdomain armada-nabu
 ::1         localhost localhost.localdomain armada-nabu
 EOF
@@ -320,16 +351,38 @@ e2fsck -f -y "$ROOTFS" >/dev/null 2>&1 || true
 SZ=$(stat -c %s "$ROOTFS")
 PAD=$(( (SZ + 4095) / 4096 * 4096 ))
 [ "$PAD" -gt "$SZ" ] && truncate -s "$PAD" "$ROOTFS"
-if command -v img2simg >/dev/null 2>&1; then
-    echo "    Converting shrunk ext4 to Android sparse image for cross-platform fastboot..."
-    img2simg "$ROOTFS" "${ROOTFS}.simg" 4096
-    mv -f "${ROOTFS}.simg" "$ROOTFS"
+
+if [ "$OUTPUT_FORMAT" = "zst-parts" ]; then
+    echo "    Streaming Android sparse image -> zstd (-9) -> <=1900M GitHub release parts..."
+    python3 /repo/scripts/raw2simg-stream.py --punch-holes "$ROOTFS" \
+        | zstd -T0 -9 --stdout \
+        | split -b 1900M - /out/armada-nabu-rootfs.img.zst.part.
+    rm -f "$ROOTFS"
+    echo "    Verifying reassembled zstd + Android sparse + ext4 superblock integrity..."
+    cat /out/armada-nabu-rootfs.img.zst.part.* | zstd -d --stdout | python3 /repo/scripts/raw2simg-stream.py --verify
+    ls -lh /out/armada-nabu-rootfs.img.zst.part.* /out/armada-nabu.efi /out/armada-nabu-dualboot-efi.tar.gz
+else
+    if command -v img2simg >/dev/null 2>&1; then
+        echo "    Converting shrunk ext4 to Android sparse image for cross-platform fastboot..."
+        img2simg "$ROOTFS" "${ROOTFS}.simg" 4096
+        mv -f "${ROOTFS}.simg" "$ROOTFS"
+    fi
+    ls -lh "$ROOTFS" /out/armada-nabu.efi /out/armada-nabu-dualboot-efi.tar.gz
 fi
-ls -lh "$ROOTFS" /out/armada-nabu.efi /out/armada-nabu-dualboot-efi.tar.gz
 echo "ROOTFS_EXPORT_SUCCESS"
-'
+CONTAINER_EOF
 
 cp -f "$REPO_ROOT/scripts/flash-dualboot.sh" "$OUT_DIR/flash-dualboot.sh"
 chmod +x "$OUT_DIR/flash-dualboot.sh"
+for f in flash-dualboot.ps1 flash-dualboot.bat; do
+    if [ -f "$REPO_ROOT/scripts/$f" ]; then
+        cp -f "$REPO_ROOT/scripts/$f" "$OUT_DIR/$f"
+    fi
+done
+for doc in INSTALL_RU.md README.md; do
+    if [ -f "$REPO_ROOT/$doc" ]; then
+        cp -f "$REPO_ROOT/$doc" "$OUT_DIR/$doc"
+    fi
+done
 echo "==> Done! Artifacts in $OUT_DIR:"
 ls -lh "$OUT_DIR"

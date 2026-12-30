@@ -1,72 +1,93 @@
 # Armada OS for Xiaomi Pad 5 (`nabu`)
 
-Порт **[Armada OS](https://github.com/armada-os/armada)** (SteamOS-подобный ARM64 Linux: **Gamescope + Steam Game Mode + FEX-Emu + Proton ARM64 + Mesa Turnip + KDE Plasma**) на **Xiaomi Pad 5 (`nabu`, Snapdragon 860 / SM8150-AC)** с поддержкой **Dual-Boot (HyperOS 3 + Armada OS)**, **разгона Adreno 640 до 692 МГц (+35% ПСП DDR)** и **быстрой зарядки до 33 Вт**.
+Порт **[Armada OS](https://github.com/armada-os/armada)** (SteamOS-подобный ARM64 Linux: **Gamescope + Steam Game Mode + FEX-Emu + Proton ARM64 + Mesa Turnip + KDE Plasma**) на **Xiaomi Pad 5 (`nabu`, Snapdragon 860 / SM8150-AC, Adreno 640, 6 ГБ RAM, 128/256 ГБ UFS 3.1)** с поддержкой **Dual-Boot (HyperOS 3 / Android + Armada OS)**, глубокой оптимизацией железа, ускорением композитора и готовыми инструментами установки.
 
-## Что сделано и улучшено относительно апстрима
+> **[Подробная инструкция по установке (Windows / macOS / Linux) → INSTALL_RU.md](INSTALL_RU.md)**  
+> **[Скачать готовую сборку и установщики → GitHub Releases](https://github.com/Tsifrokayf/armada-nabu/releases/latest)**
 
-1. **Улучшенное mainline-ядро Linux 7.4 — NabuSuper Edition (`7.4.0-armada-nabu+`)**:
-   - Основано на [Kumar-Jy/linux](https://github.com/Kumar-Jy/linux) (`nabu/7.4.y`) с поддержкой всего железа `nabu` (2.5K 120 Гц NT36523, тач + стилус, Adreno 640 + Mesa Turnip Vulkan 1.3, 4 динамика CS35L41 с DSP-защитой PipeWire, Wi-Fi/BT WCN3990, Iris VA-API, датчики SSC, s2idle).
-   - **Портированы оптимизации из Android-ядра NabuSuper**:
-     - Вырезан отладочный и трассировочный оверхед апстримного `nabu_defconfig` (`FTRACE`, `FUNCTION_TRACER`, `IRQSOFF_TRACER`, `SCHED_TRACER`, `STACK_TRACER`, `FTRACE_SYSCALLS`, `SLUB_DEBUG`, `DYNAMIC_DEBUG`, `ATH10K_DEBUG`, `PM_DEBUG`) и отсутствующее железо (`WWAN`, `MHI`, `ENA_ETHERNET`, `RC_CORE`, `MTD`, `DVB`) — ядро заметно легче и быстрее на системных вызовах FEX/Proton/DXVK.
-     - Сборка под микроархитектуру Kryo 485 / Cortex-A76 (`-mcpu=cortex-a76 -mtune=cortex-a76`, `ARM64_LSE_ATOMICS`, `CC_OPTIMIZE_FOR_PERFORMANCE`).
-     - Сеть: **TCP BBR** по умолчанию + планировщики очередей **`FQ` / `FQ-CoDel`**.
-     - **Разгон GPU Adreno 640 + память DDR + AdrenoBoost** (`0002`, `0003`, `0004`):
-       - Стабильные **`692 МГц`** (`TURBO = 0x180`, 0 hangcheck) + пропускная способность LPDDR4X для GPU **`8.37 ГБ/с`** (`+35%`, 2092 МГц).
-       - Портированный `AdrenoBoost` / быстрый devfreq (`polling_ms = 15 мс`, `upthreshold = 35%`, `downdifferential = 15%`, удержание частоты перед idle `50 мс` вместо `1 мс`) и пассивный термопорог GPU **`90°C`** (на уровне CPU, критический `110°C` не тронут).
-   - **Быстрая зарядка (до 33 Вт)**:
-     - Аппаратная помпа **LN8000 2:1** (`qcom-bms` + `qcom-bms-ln8000`) + **USB-PD 9V/3A & PPS 5–12V/3A (33 Вт)** + встроенный демон **`armada-nabu-ppsd`**, динамически ведущий напряжение PPS `2 × Vbat + 0.35 В` с термо- и CV-контролем.
-     - Патч `0001-qcom-smb5-fast-charge-3a-and-faster-pd-ramp.patch`: поднят PMIC FCC с `1.95 А` до **`3.0 А`** (+54% скорости на обычных зарядках/при низком заряде) и ускорен fallback APSD для USB-PD с `15 с` до **`3 с`**.
-     - Поддержка лимита заряда (`charge_control_end_threshold`) и телеметрии `armada-nabu-charge-status`.
-   - **Оверлей конфига под Armada/Steam/FEX**: `CONFIG_SCHED_CLASS_EXT` + `DEBUG_INFO_BTF`, `USERFAULTFD`, `SECCOMP_FILTER`, `BINFMT_MISC`, `UHID`/`UINPUT`, полный набор драйверов геймпадов (Steam, DualSense/DS4, Xbox `xpad`, Nintendo Switch, Logitech), ZRAM ZSTD (`5.3 ГБ`) + MGLRU, USB-C ECM/RNDIS gadget, `exfat`/`ntfs3`, `/proc/config.gz`.
-2. **Жёсткая изоляция ядер и игровая оптимизация (`armada-nabu-isolator`)**:
-   - **Игры строго на мощных ядрах Big+Prime (`4–7`, `2.42 / 2.96 ГГц`) + динамический Prime-пиннинг**:
-     - Ни один поток игры не попадает на слабые A55 `0–3` (емкость `294` против `837/1024`); активны `WINE_CPU_TOPOLOGY`, `FEX Fast` (`TSOEnabled=0`), `EEVDF`, `nice=-10` и `ionice BE 0`.
-     - Самый горячий поток игры (главный поток движка или `dxvk-cs`, замеряется каждые 2 с по дельте тиков `/proc/*/task/*/stat` с гистерезисом `15%`) автоматически закрепляется на **Prime-ядре `7` (`2.96 ГГц`)**; при нагрузке `≥60%` остальные потоки игры уводятся на 3 выделенных Big-ядра `4–6` (`2.42 ГГц`), чтобы никто не вытеснял главный поток с Prime-ядра.
-   - **Полная разгрузка ОС и фона на малые ядра (`0–3`, `1.79 ГГц`)**:
-     - Постоянно на `0–3`: все аппаратные прерывания (`ARMADA_IRQ_CORES=0-3`), unbound kernel workqueues (`cpumask=0f`), весь `system.slice`, `pipewire` / `pipewire-pulse` / `wireplumber`.
-     - Во время игры на `0–3`: `gamescope-wl` (`nice=-15`), `Xwayland` (`nice=-5`), `steam` (`nice=5`), все 8 процессов `steamwebhelper` (`nice=10`, idle I/O).
-     - Плюс активный игровой буст железа (полки CPU `1.29/1.40 ГГц`, `rate_limit_us=500`, GPU полка `499 МГц` / `10 мс`, UFS 3.1 `300 МГц` без `clkgate`/`hibern8` и мягкое сжатие `system.slice` в ZSTD ZRAM) с **15-секундным дебаунсом** возврата в тихий режим при выходе из игры.
-   - Очередь UFS 3.1 (`scheduler=none`, `rq_affinity=2`, `read_ahead_kb=256`), VM/sysctl (`vfs_cache_pressure=50`, `compaction_proactiveness=0`, `sched_autogroup_enabled=0`), Hi-Res PipeWire (`44.1–192 кГц`) и утилита диагностики `armada-nabu-perf-status`.
-   - **Исправление 5.4× просадки GPU Adreno 640 в Proton 11 ARM64 / Mesa Turnip** (`/etc/armada/game-tweaks.json` + `/etc/environment.d/90-armada-nabu-turnip.conf`):
-     - Отключён дефолтный для Steam Frame (Adreno 750) флаг `tu_override_uncached_as_cache_coherent=false`: на не-когерентном SMMU SM8150 (`2ca0000.iommu: non-coherent table walk`) он принудительно переводил все write-combined текстуры и рендер-таргеты в `MSM_BO_CACHED_COHERENT` с массовым снупингом CPU-кэшей и ронял FPS в 5.4× (`4.2 → 22.8 FPS` в FlatOut Ultimate Carnage CE при `1440×900` Ultra).
-     - Отключены VR-слои Steam Frame (`STEAM_LAUNCH_WRAPPER_RPO=0`, `STEAM_LAUNCH_WRAPPER_FDM=0`, `VK_LOADER_LAYERS_DISABLE=VK_LAYER_VALVE_rpo,VK_LAYER_VALVE_fdm_injection`).
-   - **Ускорение повёрнутого композитора Gamescope в 4×–12× (`libVkLayer_armada_nabu_gs_opt.so` + `90-armada-nabu.lua`)**:
-     - На Adreno 640 (A6xx) аппаратно отсутствует `supports_uav_ubwc`, поэтому выходной буфер `1600×2560` для `cs_composite_blit` всегда `LINEAR` (`pitch = 6400 Б`). В стоковом Gamescope тайл `8×8` при повороте на 90° (`--force-orientation right`) пишет вертикально с шагом `6400 Б` между соседними потоками вейва, выполняет программный 4× `textureGather` билинейный фильтр и 1D/3D-LUT на каждый пиксель, съедая **`11.33–14.3 мс/кадр`** (`26.3%` GPU при 22 FPS и **`67.2%` GPU при 60 FPS**).
-     - Специализированный 16 КБ Vulkan-слой `VK_LAYER_ARMADA_nabu_gs_opt` (активен строго для `/usr/bin/gamescope`, валидирован `spirv-val`) прозрачно переписывает **и `cs_composite_blit` (`8×8`, `ЛИНЕЙН.`), и `cs_composite_rcas_16x16` (`16×16`, `РЕЗК.` / AMD FSR 1.0 / Qualcomm SGSR)**:
-       - меняет `LocalSize(8,8,1)` и `LocalSize(16,16,1)` на транспонированный **`LocalSize(32,4,1)`** (128 потоков = полный вейвфронт Adreno 640, 32 горизонтальных пикселя подряд = полная 128-байтная кэш-линия) и ремапит `vkCmdDispatch`;
-       - для SDR-пайплайнов (`c_output_eotf == 0`) отключает избыточный `17×17×17` 3D-LUT и переводит сэмплирование на аппаратный билинейный `textureLod`, **полностью сохраняя аппаратный `sRGB → linear` декод, линейный альфа-блендинг, `FsrRcasF`-резкость и точный `linearToSrgb` на выходе** (никакого провала гаммы и переконтраста; внешние HDR-дисплеи с `c_output_eotf != 0` автоматически используют полный 3D-LUT).
-     - Дополнительно `90-armada-nabu.lua` отключает лишние на IPS LCD `upscale_preemptive` и `paint_mura_plane`.
-     - **Результат на живом железе (Adreno 640 @ 692 МГц, `1280×800 → 2560×1600 @ 60 Гц`):**
-       - **`ЛИНЕЙН.` (`Linear`)**: `11.33 мс/кадр` → **`2.68 мс/кадр`** (**`4.2×` быстрее**, `7.7%` GPU в FlatOut; доля GPU, отданная игре, выросла с `74.3%` до **`92.2%`**);
-       - **`РЕЗК.` (AMD FSR 1.0)**: `~15.4 мс/кадр` → **`5.59 мс/кадр`** (**`2.7×` быстрее**, экономия ~10 мс на каждом кадре при 100% оригинальных цветах и резкости);
-       - **`SGSR` (Qualcomm)**: `~15.4 мс/кадр` → **`5.82 мс/кадр`** (**`2.6×` быстрее**).
-   - Снято занижение частот CPU в профиле `balanced` (`schedutil` на полные **`1.79 / 2.42 / 2.96 ГГц`** вместо дефолтного `conservative`).
-3. **Экран, тачскрин и датчики (Gamescope + KDE Plasma)**:
-   - Альбомная ориентация `2560x1600@120Hz` (`--force-orientation right --custom-refresh-rates 60,120 --fake-output-mm 236x148`) в Steam Game Mode.
-   - Динамический хук `nabu-touch-matrix` (`gamescope-session-plus@.service.d/99-nabu-touch-matrix.conf`): применяет матрицу поворота SPI-тача (`0 1 0 -1 0 1`) на время сессии Gamescope и автоматически снимает её при переходе в KDE Plasma Desktop, чтобы работала полноценная 4-сторонняя автоповоротная ориентация.
-   - Исправленный стек датчиков (`hexagonrpcd-sdsp` с drop-in `10-nabu-slpi.conf` + `libssc-0.4.4-3` + `iio-sensor-proxy-3.9-7`): активны акселерометр, датчик освещённости и приближения.
-   - **Исправлен слабый приём Wi-Fi и старая прошивка Bluetooth (WCN3990 / `ath10k_snoc` + `btqca`)**: сервис `armada-nabu-wifi-bdf` автоматически извлекает из заводских разделов Xiaomi Pad 5 (`modem_a` и `bluetooth_a`) RF-калибровку Wi-Fi (`bd_k82g.bin` → `board-2.bin`, `+12 дБм` и `23 dBm` TX) и свежую заводскую прошивку Bluetooth 2024 года (`crbtfw32.tlv` `BTFM.CHE.3.2.1-00244` + откалиброванный `crnv32.bin` вместо `BTFM.CHE.3.2.0` 2019 года).
-   - **Низкая задержка Bluetooth-геймпадов (WCN3990 + BlueZ + `hidp` + `hidraw`)**:
-     - Отключён L2CAP ERTM (`options bluetooth disable_ertm=1`), Classic BR/EDR HID переведён с userspace `uhid` прямо в ядро (`UserspaceHID=false` → `hidp.ko`), открыт прямой доступ Steam к `/dev/hidraw*` (`61-armada-nabu-bt-hidraw.rules`), для BLE-геймпадов выставлен минимальный интервал опроса `7.5 мс` (`Min/MaxConnectionInterval=6`, `ConnectionLatency=0`, `NotifyMultiple=false`).
-     - `bluetooth.service` и `inputplumber.service` защищены от выгрузки в ZRAM (`MemorySwapMax=0`, `MemoryLow=32M`, `Nice=-10`).
-     - При подключении любого Bluetooth HID-устройства `armada-nabu-isolator` автоматически выключает **HCI Sniff/Hold** (`LinkPolicy=0x0001`, `Exit Sniff Mode`), согласует **`HCI_QoS_Setup` (`3.75 мс`, вдвое снижает интервал опроса ACL с `21–25 мс` до стабильных `10–11 мс` / 92 Гц)**, снимает ядерный сглаживающий фильтр стиков (`EV_ABS fuzz=0`) и продлевает таймер сна UART Qualcomm IBS (`tx_idle_delay=60 с`, `wake_retrans=10 мс`).
-   - USB-C Ethernet gadget + `sshd` для диагностики по кабелю, `0` упавших systemd-юнитов.
-4. **Dual-Boot с HyperOS 3 (`rEFInd + DBKP`)**:
-   - Не трогает `userdata` (HyperOS 3) и `vendor_boot_a` (сохраняет кастомный DTB Android).
-   - Использует раздел `linux` (переименованный `win` ~53 ГБ, авторасширение через `x-systemd.growfs`) + существующий `esp` с сенсорным меню **rEFInd** (`Armada OS` / `HyperOS 3`).
-   - Образ `armada-nabu-rootfs.img` собирается в формате **Android sparse (`img2simg`)** для надёжной прошивки через `fastboot` на macOS, Linux и Windows.
+---
+
+## Что сделано для работы порта на Xiaomi Pad 5 (`nabu`)
+
+1. **Mainline-ядро Linux 7.4 + Unified Kernel Image (`7.4.0-armada-nabu+`)**:
+   - На базе [Kumar-Jy/linux](https://github.com/Kumar-Jy/linux) (`nabu/7.4.y`) собрано полноценное ядро с поддержкой всего железа `nabu`: дисплей 2.5K 120 Гц (NT36523), тачскрин и стилус, Adreno 640 + Mesa Turnip Vulkan 1.3, 4 динамика CS35L41 с DSP-защитой PipeWire, Wi-Fi/Bluetooth WCN3990, аппаратный видеодекодер Qualcomm Iris, SLPI-датчики, глубокий сон `s2idle`.
+   - Конфигурация ядра расширена под требования Steam/Armada/FEX: `SCHED_CLASS_EXT` + `DEBUG_INFO_BTF`, `USERFAULTFD`, `SECCOMP_FILTER`, `BINFMT_MISC`, `UHID`/`UINPUT`, полный набор драйверов геймпадов (Steam, DualSense/DS4, Xbox `xpad`, Switch, Logitech), ZRAM `zstd` (`5.3 ГБ`) + MGLRU, USB-C Ethernet gadget, `exfat`/`ntfs3`, `/proc/config.gz`.
+   - Автоматическая сборка **UKI** (`armada-nabu.efi` = `vmlinuz` + `dracut` initramfs с ранними прошивками + `sm8150-xiaomi-nabu.dtb` + `cmdline`) и безопасная интеграция в профиль Armada (`device-env`, `xiaomi-nabu.conf`, `device-quirks`, маскировка конфликтующих handheld/bootc-юнитов).
+2. **Экран 2.5K 120 Гц, тачскрин, датчики и автоповорот**:
+   - Нативная альбомная ориентация `2560×1600 @ 60/120 Гц` (`--force-orientation right --custom-refresh-rates 60,120 --fake-output-mm 236x148`) в Steam Game Mode.
+   - Динамический хук **`nabu-touch-matrix`**: применяет матрицу поворота SPI-тача (`0 1 0 -1 0 1`) на время сессии Gamescope и автоматически снимает её при переключении в **KDE Plasma Desktop**, чтобы работала полноценная 4-сторонняя автоориентация.
+   - Починен стек датчиков Qualcomm SSC (`hexagonrpcd-sdsp` с drop-in `10-nabu-slpi.conf` + `libssc-0.4.4-3` + `iio-sensor-proxy-3.9-7` + `nabu-autobrightness`): активны акселерометр, датчик освещённости и приближения.
+3. **Исправлены заводские баги железа в Linux**:
+   - **PMIC RTC (`/dev/rtc0`) и контроллер батареи `qcom-fg` (патч `0005`)**: исправлен баг апстримного Linux 7.4 в `drivers/nvmem/qcom-spmi-sdam.c`, где `sdam_config.size = 128` отклонял корректные регистры SDAM `0x80..0xBF` с ошибкой `-34` (`-ERANGE`). Расширение окна до `231` байта полностью восстановило аппаратные часы **`/dev/rtc0`** (`rtc-pm8xxx`, время сохраняется после холодной перезагрузки без сети) и персистентность калибровки ёмкости/циклов АКБ в **`qcom-fg`**.
+   - **Аппаратное декодирование видео Qualcomm Iris (V4L2 / VA-API)**: добавлены udev-симлинки `/dev/video-dec0` и `/dev/video-enc0` (`60-media.rules`) и переменная `LIBVA_DRIVER_NAME=msm` — видео в клиенте Steam и браузерах декодируется аппаратно без ошибок `video-dec0` в `steamwebhelper`.
+   - **Исправлен слабый Wi-Fi (`+12 дБм` / `23 dBm` TX) и устаревшая прошивка Bluetooth (`armada-nabu-wifi-bdf`)**: при загрузке сервис автоматически извлекает из заводских разделов планшета (`modem_a` и `bluetooth_a`) родную RF-калибровку Wi-Fi Xiaomi Pad 5 K82 (`bd_k82g.bin` → `board-2.bin`, до `866.7 Мбит/с` и пинг `1.2 мс`) и заводскую прошивку Bluetooth 2024 года (`crbtfw32.tlv` `BTFM.CHE.3.2.1-00244` + откалиброванный `crnv32.bin` вместо 2019 года).
+   - **Исправлены отказы `fork()` под Steam/Proton (`TasksMax=infinity`)**: убран жёсткий лимит PID-контроллера cgroups для `user-.slice` и `gamescope-session-plus@`.
+4. **Безопасный Dual-Boot с HyperOS 3 / Android (`rEFInd + DBKP`)**:
+   - Не трогает `userdata` (`sda31`) и `vendor_boot_a` (сохраняет Android и его кастомные ядра/DTB).
+   - Сенсорное альбомное меню **rEFInd** (`Armada OS` / `HyperOS 3 (Android)`), авторасширение раздела `linux` (`x-systemd.growfs`), Android-sparse образ (`img2simg`) для надёжной прошивки через `fastboot` на Windows, macOS и Linux, а также USB-C Ethernet + SSH (`armada@fe80::50:f2ff:fe00:2`) для отладки.
+
+---
+
+## Что сделано для ускорения и оптимизации работы
+
+1. **Ядро NabuSuper Edition — разгон GPU/DDR, вырезка мусора, быстрая зарядка 33 Вт**:
+   - **Деблоат и компиляция под Kryo 485 (`-mcpu=cortex-a76`)**: вырезаны `FTRACE`, `FUNCTION_TRACER`, `IRQSOFF_TRACER`, `SCHED_TRACER`, `STACK_TRACER`, `SLUB_DEBUG`, `DYNAMIC_DEBUG`, `ATH10K_DEBUG`, `PM_DEBUG`, `audit=0` и отсутствующее на планшете железо (`WWAN`, `MHI`, `RC_CORE`, `MTD`, `DVB`). Включены `ARM64_LSE_ATOMICS`, **TCP BBR** + **`FQ` / `FQ-CoDel`**.
+   - **Разгон GPU Adreno 640 + память LPDDR4X + AdrenoBoost (`0002`, `0003`, `0004`)**:
+     - Стабильные **`692 МГц`** (`TURBO = 0x180`, 0 зависаний GPU) + пропускная способность DDR для GPU **`8.37 ГБ/с`** (`+35%`, `2092 МГц`).
+     - Портированный `AdrenoBoost` / быстрый devfreq (`polling_ms = 15 мс`, `upthreshold = 35%`, `downdifferential = 15%`, удержание частоты перед idle `50 мс` вместо `1 мс`) и пассивный термопорог GPU **`90°C`** (критический `110°C` не изменён).
+   - **Свежий микрокод Adreno 640 SQE `0x016ee207`**: удалён устаревший несжатый `a630_sqe.fw` (`0x016ee190`, май 2025), перекрывавший более свежий `a630_sqe.fw.xz` (`0x016ee207`) + `a640_gmu.bin.xz` (`GMU v2.0.261`) из `qcom-firmware`.
+   - **Быстрая зарядка до 33 Вт**: аппаратная помпа **LN8000 2:1** + **USB-PD 9V/3A & PPS 5–12V/3A** под управлением демона **`armada-nabu-ppsd`** (`2 × Vbat + 0.35 В`, термо- и CV-контроль), плюс патч **`0001`** (лимит PMIC FCC поднят с `1.95 А` до **`3.0 А`**, ускорен USB-PD fallback с `15 с` до **`3 с`**).
+2. **Исправление 5.4× просадки Adreno 640 в Proton 11 ARM64 / Turnip**:
+   - В `/etc/armada/game-tweaks.json` и `/etc/environment.d/90-armada-nabu-turnip.conf` отключён дефолтный для Adreno 750 (Steam Frame) флаг **`tu_override_uncached_as_cache_coherent=false`**: на не-когерентном SMMU SM8150 он вызывал снупинг CPU-кэшей на каждой текстуре и ронял FPS в **5.4×** (`4.2 → 22.8 FPS` в *FlatOut Ultimate Carnage CE* при `1440×900` Ultra). Отключены несовместимые VR-слои `VK_LAYER_VALVE_rpo` и `VK_LAYER_VALVE_fdm_injection`.
+3. **Ускорение повёрнутого композитора Gamescope в 2.6×–4.2× (`libVkLayer_armada_nabu_gs_opt.so` + `90-armada-nabu.lua`)**:
+   - Из-за отсутствия `supports_uav_ubwc` на Adreno 640 стоковый Gamescope при повороте экрана на 90° (`1600×2560 LINEAR`) тратил `11.33–15.4 мс/кадр` (до `67%` GPU при 60 FPS).
+   - Специализированный 16 КБ Vulkan-слой `VK_LAYER_ARMADA_nabu_gs_opt` (валидирован `spirv-val`, активен только для `/usr/bin/gamescope`) переписывает **`cs_composite_blit` (`ЛИНЕЙН.`)** и **`cs_composite_rcas_16x16` (`РЕЗК.` FSR / `SGSR`)** на транспонированный **`LocalSize(32,4,1)`** (полная 128-байтная кэш-линия Adreno 640) и аппаратный билинейный `textureLod` в SDR с **сохранением точного `sRGB ↔ linear` декода/энкода и резкости `FsrRcasF`**:
+     - **`ЛИНЕЙН.` (`Linear`)**: `11.33 мс` → **`2.68 мс/кадр`** (**`4.2×` быстрее**, доля GPU для самой игры выросла с `74.3%` до **`92.2%`**);
+     - **`РЕЗК.` (AMD FSR 1.0)**: `~15.4 мс` → **`5.59 мс/кадр`** (**`2.7×` быстрее**);
+     - **`SGSR` (Qualcomm)**: `~15.4 мс` → **`5.82 мс/кадр`** (**`2.6×` быстрее**).
+4. **FEX-Emu `Multiblock=1` (+29–47% скорости x86/x64 CPU)**:
+   - В `/usr/share/fex-emu/Config.json` включён кросс-блочный JIT-компилятор `"Multiblock": "1"` (при сохранении `FEX Fast` и `thunks` Vulkan/GL/DRM). Живой A/B-замер на Snapdragon 860 показал ускорение x86_64 CPU-нагрузки на **`+47%`** в простое (`4367 → 2965 мс`) и **`+29%`** под активной игрой (`4314 → 3338 мс`).
+5. **Жёсткая изоляция ядер и динамический Prime-пиннинг (`armada-nabu-isolator`)**:
+   - **Игры строго на мощных ядрах Big+Prime (`4–7`, `2.42 / 2.96 ГГц`)**: ни один поток игры не попадает на слабые A55 `0–3`; активны `WINE_CPU_TOPOLOGY`, `EEVDF`, `nice=-10`, `ionice BE 0`.
+   - **Динамический Prime-пиннинг**: каждые 2 секунды самый горячий поток игры (движок или `dxvk-cs`) закрепляется на **Prime-ядре `7` (`2.96 ГГц`)**; при нагрузке `≥60%` остальные потоки переводятся на `4–6`, чтобы не вытеснять главный поток.
+   - **Полная разгрузка ОС и фона на LITTLE (`0–3`, `1.79 ГГц`)**: аппаратные IRQ (`ARMADA_IRQ_CORES=0-3`), unbound workqueues (`cpumask=0f`), `system.slice`, `pipewire`/`wireplumber`, а во время игры — `gamescope-wl`, `Xwayland`, `steam` и все процессы `steamwebhelper`.
+   - **Игровой буст + 15-секундный дебаунс**: во время игры поднимаются полки CPU/GPU и UFS 3.1 (`300 МГц` без `clkgate`/`hibern8`), мягко сжимается `system.slice` в ZSTD ZRAM; возврат в тихий режим происходит через 15 секунд после выхода из игры. Снято занижение частот в профиле `balanced` (`schedutil` на полные `1.79 / 2.42 / 2.96 ГГц`).
+6. **Минимальная задержка Bluetooth-геймпадов (92 Гц / `10–11 мс` ACL, 3–6 мс до Steam UI)**:
+   - Отключён L2CAP ERTM (`disable_ertm=1`), Classic BR/EDR HID переведён в ядерный `hidp.ko` (`UserspaceHID=false`), прямой доступ Steam к `/dev/hidraw*` (`61-armada-nabu-bt-hidraw.rules`), BLE-интервал `7.5 мс`, `bluetooth` и `inputplumber` защищены от выгрузки в swap (`MemorySwapMax=0`, `Nice=-10`).
+   - При подключении любого BT-геймпада `armada-nabu-isolator` автоматически: отключает HCI Sniff/Hold (`LinkPolicy=0x0001`), согласует **`HCI_QoS_Setup` до аппаратного пола WCN3990 `2.5 мс`** (снижает интервал опроса с `21–25 мс` до **`10–11 мс`**, `0` провалов `>20 мс`), выставляет **`Automatic Flush Timeout = 10 мс`**, фиксирует питание UART (`c8c000.serial power/control=on`), переносит **BT UART IRQ 164 на чистое ядро `CPU 3`**, убирает двойную мёртвую зону стиков (`EV_ABS fuzz=0` и **`flat=0`**) и продлевает IBS UART sleep до `60 с`.
+7. **Память 6 ГБ RAM, накопитель UFS 3.1 и звук QDSP6 / Bluetooth HQ**:
+   - **Память (`90-armada-nabu-mm.conf`, `99-nabu-zram.conf`, `99-nabu-super.conf`)**: ZRAM `zstd` (`5.3 ГБ`, реальное сжатие ~`5.5×`), `THP=madvise`, `defrag=defer+madvise`, `MGLRU min_ttl_ms=1000`, `vfs_cache_pressure=50`, `compaction_proactiveness=0`, `sched_autogroup_enabled=0`.
+   - **UFS 3.1 (`60-nabu-ufs-iosched.rules`)**: `scheduler=none`, `rq_affinity=2`, `read_ahead_kb=256`.
+   - **Звук (`99-nabu-hires.conf`, `60-nabu-bluez-hq.conf`)**: PipeWire настроен под аппаратный период QDSP6 (`quantum=480` = `10 мс`, `min=240`, `max=1920`, `power-of-two=false`, `44.1–192 кГц` — **`0` xruns** под нагрузкой в играх), а WirePlumber включает Bluetooth-кодеки **LDAC HQ (990 кбит/с)**, **LC3**, **SBC-XQ** и **AAC** с аппаратной регулировкой громкости.
+
+---
 
 ## Быстрая установка (Dual-Boot)
 
+Полная инструкция с подготовкой разделов, настройкой и откатом находится в **[INSTALL_RU.md](INSTALL_RU.md)**.
+
+- **Windows 10/11:** скачайте файлы из [Releases](https://github.com/Tsifrokayf/armada-nabu/releases/latest) в одну папку и запустите **`flash-dualboot.bat`** (или `.\flash-dualboot.ps1 -ArtDir .`).
+- **macOS / Linux:**
+  ```bash
+  chmod +x flash-dualboot.sh
+  ./flash-dualboot.sh .
+  ```
+- **Обновление только ядра (без потери игр):** `./flash-dualboot.sh --update-kernel ./armada-nabu.efi`
+- **Откат на чистый Android / HyperOS 3:** `./flash-dualboot.sh --restore ~/Downloads/nabu_armada_backup`
+
+---
+
+## Сборка из исходников
+
 ```bash
-chmod +x flash-dualboot.sh
-DEVICE_SERIAL=<serial> ./flash-dualboot.sh .
+# Сборка rootfs + UKI + rEFInd/DBKP с потоковой компрессией в части <=1900 МБ:
+OUTPUT_FORMAT=zst-parts ./scripts/build-rootfs-local.sh ./output
+
+# Либо обычный Android-sparse файл armada-nabu-rootfs.img:
+./scripts/build-rootfs-local.sh ./output
 ```
 
-Откат обратно на чистый Android/HyperOS 3:
-```bash
-DEVICE_SERIAL=<serial> ./flash-dualboot.sh --restore ~/Downloads/nabu_armada_backup
-```
+---
 
 ## Благодарности
 

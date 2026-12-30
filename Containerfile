@@ -63,7 +63,9 @@ RUN set -eux; \
         /usr/libexec/armada/armada-nabu-isolator \
         /usr/libexec/armada/armada-nabu-wifi-bdf \
         /usr/libexec/armada/armada-usbgadget \
+        /usr/libexec/armada/gamescope-nabu \
         /usr/libexec/armada/nabu-touch-matrix \
+        /usr/lib64/libVkLayer_armada_nabu_gs_opt.so \
         /usr/libexec/nabu/nabu-uki-regenerate \
         /usr/bin/armada-nabu-charge-status \
         /usr/bin/armada-nabu-perf-status \
