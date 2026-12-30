@@ -50,6 +50,7 @@ mkdir -p "$BACKUP_DIR"
 "${ADB_CMD[@]}" shell "su -c '
 set -e
 mkdir -p /data/local/tmp/armada_inst
+chmod 777 /data/local/tmp/armada_inst
 if [ ! -f /data/local/tmp/armada_inst/boot_a.orig.img ]; then
   dd if=/dev/block/by-name/boot_a of=/data/local/tmp/armada_inst/boot_a.orig.img bs=4M 2>/dev/null
 fi
@@ -64,7 +65,7 @@ echo "==> [2/5] Pushing Dual-Boot EFI + DBKP bundle to tablet"
 "${ADB_CMD[@]}" push "$EFI_TAR" /data/local/tmp/armada_inst/efi_dbkp.tar.gz
 
 echo "==> [3/5] Installing rEFInd + armada-nabu.efi onto ESP, renaming win->linux, patching boot_a with DBKP"
-"${ADB_CMD[@]}" shell "su -c '
+"${ADB_CMD[@]}" shell "su -c 'sh -s'" <<'REMOTE_EOF'
 set -e
 cd /data/local/tmp/armada_inst
 rm -rf unpacked esp_mnt
@@ -82,7 +83,7 @@ umount esp_mnt
 
 # Rename partition 32 (win -> linux, type 8300) without touching userdata (sda31)
 if [ -b /dev/block/by-name/win ] && [ ! -b /dev/block/by-name/linux ]; then
-  sgdisk -c 32:linux -t 32:8300 /dev/block/sda
+  sgdisk --change-name=32:linux --typecode=32:8300 /dev/block/sda
   partprobe /dev/block/sda 2>/dev/null || blockdev --rereadpt /dev/block/sda 2>/dev/null || true
 fi
 
@@ -92,12 +93,21 @@ chmod 755 magiskboot DualBootKernelPatcher
 cp /data/local/tmp/armada_inst/boot_a.orig.img boot.img
 ./magiskboot unpack -h boot.img
 ./DualBootKernelPatcher kernel SM8150_EFI.fd patchedKernel DualBoot.Sm8150.cfg ShellCode.NabuPStore.bin
+FD_SIZE=$(stat -c %s SM8150_EFI.fd)
+if ! tail -c "$FD_SIZE" patchedKernel | cmp -s - SM8150_EFI.fd; then
+  set -- $(od -An -tu4 -j32 -N24 kernel)
+  if [ "$#" -eq 6 ] && [ "$1:$2:$3:$4:$6" = "2680160256:0:$FD_SIZE:0:0" ] && [ "$5" -gt 0 ]; then
+    head -c "$5" patchedKernel > kernel.new
+    cat SM8150_EFI.fd >> kernel.new
+    mv -f kernel.new patchedKernel
+  fi
+fi
 mv -f patchedKernel kernel
 ./magiskboot repack boot.img
 test -s new-boot.img
 cp -f new-boot.img /data/local/tmp/armada_inst/boot_a_dbkp.img
 chmod 644 /data/local/tmp/armada_inst/boot_a_dbkp.img
-'"
+REMOTE_EOF
 
 "${ADB_CMD[@]}" pull /data/local/tmp/armada_inst/boot_a_dbkp.img "$BACKUP_DIR/boot_a_dbkp.img"
 "${ADB_CMD[@]}" shell "su -c 'rm -rf /data/local/tmp/armada_inst'"

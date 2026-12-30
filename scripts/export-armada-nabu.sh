@@ -43,7 +43,7 @@ mkfs.ext4 -F -L linux "$ROOTFS"
 mount -o loop "$ROOTFS" "$MNT"
 
 echo "==> [3/6] Exporting container tree verbatim into ext4"
-podman export "$CID" | tar -x -C "$MNT" --xattrs --numeric-owner
+podman export "$CID" | tar -x -C "$MNT" --xattrs --xattrs-include='*' --numeric-owner
 podman rm -f "$CID"
 CID=""
 
@@ -53,7 +53,7 @@ cp -f "$MNT/boot/efi/EFI/armada/armada-nabu.efi" "$OUT_DIR/armada-nabu.efi"
 
 # Clean temporary files inside /boot/efi mountpoint (real ESP mounts here at runtime)
 rm -rf "$MNT/boot/efi"
-mkdir -p "$MNT/boot/efi" "$MNT/mnt/vendor/persist"
+mkdir -p "$MNT/boot/efi" "$MNT/var/mnt/vendor/persist"
 
 # Write clean Dual-Boot fstab
 cat > "$MNT/etc/fstab" <<'EOF'
@@ -111,6 +111,7 @@ if [ -d "$MNT/usr/lib/firmware" ]; then
     find "$MNT/usr/lib/firmware" -maxdepth 1 -mindepth 1 \
         ! -name 'qcom' ! -name 'ath*' ! -name 'qca' ! -name 'novatek' \
         ! -name 'cirrus' ! -name 'regulatory*' ! -name 'Lontium' ! -name 'cadence' \
+        ! -name 'hexagonfs' ! -name 'lt9611uxc*' \
         -exec rm -rf {} + 2>/dev/null || true
 fi
 

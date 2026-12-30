@@ -1,0 +1,328 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Fast single-pass Armada OS builder & ext4 rootfs exporter for macOS/Linux Docker.
+# Avoids legacy Docker multi-layer commit overhead on 16 GB bootc base images by
+# applying the exact Containerfile customization inside one ephemeral privileged
+# ARM64 container, generating the UKI (armada-nabu.efi), streaming the customized
+# tree directly into a sparse ext4 rootfs on the host volume, shrinking it, and
+# packaging the rEFInd + DBKP Dual-Boot bundle.
+
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+BASE_IMAGE="${BASE_IMAGE:-ghcr.io/armada-os/armada:testing}"
+OUT_DIR="${1:-$REPO_ROOT/output}"
+FEDORA_REF_DIR="${2:-$REPO_ROOT/build/xiaomi-nabu-fedora}"
+
+test -f "$REPO_ROOT/build/kernel/nabu-kernel-payload.tar.gz"
+test -f "$REPO_ROOT/build/kernel/kernel-release.txt"
+test -d "$REPO_ROOT/build/nabu-rpm-repo/repodata"
+test -d "$FEDORA_REF_DIR/efi-template/EFI"
+test -d "$FEDORA_REF_DIR/DBKP"
+
+mkdir -p "$OUT_DIR"
+
+echo "==> Single-pass Armada OS (Xiaomi Pad 5) build + ext4 export"
+echo "    Base image : $BASE_IMAGE"
+echo "    Output dir : $OUT_DIR"
+
+docker run --rm --privileged --platform linux/arm64 \
+  -v "$REPO_ROOT:/repo:ro" \
+  -v "$FEDORA_REF_DIR:/fedora-ref:ro" \
+  -v "$OUT_DIR:/out" \
+  "$BASE_IMAGE" bash -c '
+set -euxo pipefail
+
+KVER="$(tr -d "\r\n" < /repo/build/kernel/kernel-release.txt)"
+echo "==> [1/7] Installing custom Linux ${KVER} kernel payload"
+rm -rf /usr/lib/modules/* /boot/vmlinuz-* /boot/initramfs-* /boot/dtb* 2>/dev/null || true
+tar -C / -xzf /repo/build/kernel/nabu-kernel-payload.tar.gz
+test -f "/usr/lib/modules/${KVER}/vmlinuz"
+test -f "/usr/lib/modules/${KVER}/dtb/qcom/sm8150-xiaomi-nabu.dtb"
+depmod -a "${KVER}"
+
+echo "==> [2/7] Installing Xiaomi Pad 5 RPMs, firmware, ALSA UCM2, DSP, VA-API, UKI & SSH"
+dnf install -y \
+    --disablerepo="terra*" \
+    --repofrompath="nabu,file:///repo/build/nabu-rpm-repo" \
+    --nogpgcheck \
+    --setopt=install_weak_deps=False \
+    --allowerasing \
+    xiaomi-nabu-firmware \
+    xiaomi-nabu-alsa \
+    nabu-autobrightness \
+    nabu-pmac \
+    nabu-torch \
+    psmisc \
+    qrtr \
+    rmtfs \
+    tqftpserv \
+    systemd-ukify \
+    systemd-boot-unsigned \
+    dracut \
+    openssh-server \
+    e2fsprogs \
+    dosfstools \
+    android-tools \
+    openssl \
+    tar \
+    gzip \
+    zstd
+# nabu-tablet-mode requires hexagonrpcd (provided by Armada's newer hexagonrpc 0.5.0);
+# libssc 0.4.4-3 + iio-sensor-proxy 3.9-7 add Qualcomm SSC over QRTR for accel/ALS auto-rotate.
+rpm -Uvh --nodeps --nosignature \
+    /repo/build/nabu-rpm-repo/nabu-tablet-mode-*.rpm \
+    /repo/build/nabu-rpm-repo/libssc-*.rpm \
+    /repo/build/nabu-rpm-repo/iio-sensor-proxy-*.rpm
+dnf clean all || true
+
+echo "==> [3/7] Installing Xiaomi Pad 5 Armada device profile, PPS fast-charge daemon & system files"
+cp -a /repo/system_files/. /
+chmod 0755 \
+    /usr/libexec/armada/armada-nabu-ppsd \
+    /usr/libexec/armada/armada-usbgadget \
+    /usr/libexec/armada/nabu-touch-matrix \
+    /usr/libexec/nabu/nabu-uki-regenerate \
+    /usr/bin/armada-nabu-charge-status \
+    /usr/bin/steam-now
+chmod 0440 /etc/sudoers.d/99-armada-nabu-touch
+setcap cap_sys_nice=eip /usr/bin/gamescope 2>/dev/null || true
+
+echo "==> [4/7] Patching Armada device-env & power-profiles.conf for Xiaomi Pad 5 (SM8150-AC)"
+python3 - <<PY
+from pathlib import Path
+
+de = Path("/usr/libexec/armada/device-env")
+txt = de.read_text(encoding="utf-8")
+
+if "\"Xiaomi Pad 5\")" not in txt:
+    anchor = "    *) profile= ;;"
+    assert anchor in txt, "device-env model case anchor missing"
+    txt = txt.replace(anchor, "    \"Xiaomi Pad 5\") profile=xiaomi-nabu ;;\n" + anchor, 1)
+
+if "SM8150)" not in txt:
+    soc_anchor = "    SM8250)"
+    assert soc_anchor in txt, "device-env SM8250 case anchor missing"
+    sm8150_case = """    SM8150)
+        : "${ARMADA_LITTLE_CORES=0-3}"
+        : "${ARMADA_BIG_CORES=4-7}"
+        : "${ARMADA_PRIME_CORES=7}"
+        : "${ARMADA_IRQ_CORES=}"
+        : "${ARMADA_GPU_STOCK_MAX_MHZ:=692}"
+        ;;
+"""
+    txt = txt.replace(soc_anchor, sm8150_case + soc_anchor, 1)
+
+de.write_text(txt, encoding="utf-8")
+
+pp = Path("/usr/share/armada/power-profiles.conf")
+if pp.exists():
+    ptxt = pp.read_text(encoding="utf-8")
+    if "[underclock.SM8150.small]" not in ptxt:
+        ptxt += """
+[underclock.SM8150.small]
+cpu_max_policy0=1785600
+cpu_max_policy4=2227200
+cpu_max_policy7=2553600
+
+[underclock.SM8150.medium]
+cpu_max_policy0=1785600
+cpu_max_policy4=1939200
+cpu_max_policy7=2246400
+
+[underclock.SM8150.large]
+cpu_max_policy0=1516800
+cpu_max_policy4=1612800
+cpu_max_policy7=1843200
+"""
+        pp.write_text(ptxt, encoding="utf-8")
+
+# Patch /usr/share/gamescope-session-plus/device-quirks so Gamescope gets
+# --force-orientation right, 60/120 Hz, DSI-1, and 236x148 mm (handles both DMI "Pad 5" & DT "Xiaomi Pad 5")
+dq = Path("/usr/share/gamescope-session-plus/device-quirks")
+if dq.exists():
+    dtxt = dq.read_text(encoding="utf-8")
+    if "Xiaomi Pad 5" not in dtxt:
+        dtxt += """
+if [[ "$SYS_ID" == *"Xiaomi Pad 5"* || "$SYS_ID" == *"Pad 5"* ]]; then
+  ORIENTATION=right
+  CUSTOM_REFRESH_RATES=60,120
+  OUTPUT_CONNECTOR='*,DSI-1'
+  FAKE_OUTPUT_MM=236x148
+
+  export STEAM_DISPLAY_REFRESH_LIMITS=60,120
+fi
+"""
+        dq.write_text(dtxt, encoding="utf-8")
+PY
+
+echo "==> Verifying device-env output for Xiaomi Pad 5:"
+ARMADA_MODEL="Xiaomi Pad 5" /usr/libexec/armada/device-env | grep -E "ARMADA_(DEVICE_ID|SOC_CLASS|GPU_STOCK_MAX_MHZ|PANEL_ORIENTATION|LITTLE_CORES|BIG_CORES|PRIME_CORES)="
+
+echo "==> [5/7] Enabling Xiaomi Pad 5 services & masking bootc/handheld-only services"
+mkdir -p /var/mnt/vendor/persist /boot/efi/EFI/armada
+systemctl enable \
+    nabu-dsp-boot.service \
+    nabu-tablet-mode.service \
+    armada-nabu-ppsd.service \
+    armada-usbgadget.service \
+    sshd.service \
+    NetworkManager.service \
+    bluetooth.service \
+    tqftpserv.service \
+    rmtfs.service \
+    hexagonrpcd-sdsp.service \
+    hexagonrpcd-resume.service || true
+systemctl --global enable nabu-autobrightness.service 2>/dev/null || true
+
+for u in \
+    pd-mapper.service \
+    armada-esp-rename.service \
+    armada-bootimg-sync.service \
+    armada-update-reserve.service \
+    armada-boot-hotkeys.service \
+    armada-controller-type.service \
+    armada-mtp.service \
+    bootc-generic-growpart.service \
+    bootc-fetch-apply-updates.timer \
+    bootc-fetch-apply-updates.service \
+    ostree-remount.service \
+    ostree-finalize-staged.service; do
+    systemctl mask "$u" 2>/dev/null || true
+done
+
+echo "==> [6/7] Generating Unified Kernel Image (armada-nabu.efi)"
+/usr/libexec/nabu/nabu-uki-regenerate "${KVER}"
+test -s /boot/efi/EFI/armada/armada-nabu.efi
+cp -f /boot/efi/EFI/armada/armada-nabu.efi /out/armada-nabu.efi
+ls -lh /out/armada-nabu.efi
+
+# Remove initramfs copy from /boot (already embedded inside UKI) and prune non-nabu firmware
+rm -f "/boot/initramfs-${KVER}.img"
+if [ -d /usr/lib/firmware ]; then
+    find /usr/lib/firmware -maxdepth 1 -mindepth 1 \
+        ! -name "qcom" ! -name "ath*" ! -name "qca" ! -name "novatek" \
+        ! -name "cirrus" ! -name "regulatory*" ! -name "Lontium" ! -name "cadence" \
+        ! -name "hexagonfs" ! -name "lt9611uxc*" \
+        -exec rm -rf {} + 2>/dev/null || true
+fi
+
+# Configure target rootfs identity, fstab, SSH, default user password & KWin output
+rm -rf /boot/efi
+mkdir -p /boot/efi /var/mnt/vendor/persist
+
+cat > /etc/fstab <<EOF
+PARTLABEL=linux   /                   ext4  defaults,noatime,x-systemd.growfs  0 1
+PARTLABEL=esp     /boot/efi           vfat  umask=0077,nofail                  0 2
+PARTLABEL=persist /mnt/vendor/persist ext4  ro,noatime,nofail                  0 0
+EOF
+
+if [ -f /etc/selinux/config ]; then
+    sed -i "s/^SELINUX=enforcing/SELINUX=permissive/" /etc/selinux/config
+fi
+
+for svc in steamos-update steamos-select-branch; do
+    cat > "/usr/bin/$svc" <<EOF
+#!/usr/bin/env bash
+echo "Armada-Nabu Dual-Boot uses a plain ext4 rootfs; download the latest release from github.com/Tsifrokayf/armada-nabu to upgrade." >&2
+exit 1
+EOF
+    chmod 0755 "/usr/bin/$svc"
+done
+
+mkdir -p /etc/ssh/sshd_config.d
+cat > /etc/ssh/sshd_config.d/50-armada-nabu.conf <<EOF
+PasswordAuthentication yes
+PermitRootLogin yes
+EOF
+
+if grep -q "^armada:" /etc/passwd; then
+    HASH="$(openssl passwd -6 armada)"
+    python3 - /etc/shadow "$HASH" <<PY
+import sys
+p, h = sys.argv[1], sys.argv[2]
+lines = open(p).read().splitlines()
+out = []
+for line in lines:
+    if line.startswith("armada:"):
+        parts = line.split(":")
+        parts[1] = h
+        line = ":".join(parts)
+    out.append(line)
+open(p, "w").write("\n".join(out) + "\n")
+PY
+fi
+
+mkdir -p /var/home/armada/.config
+cp -f /repo/system_files/etc/xdg/kwinoutputconfig.json /var/home/armada/.config/kwinoutputconfig.json
+chown -R 1000:1000 /var/home/armada/.config 2>/dev/null || true
+
+echo "==> [7/7] Creating sparse ext4 rootfs, copying tree, packaging rEFInd/DBKP & shrinking"
+ROOTFS=/out/armada-nabu-rootfs.img
+MNT=/tmp/armada_mnt
+EFI_STAGE=/tmp/efi_stage
+rm -rf "$ROOTFS" "$MNT" "$EFI_STAGE"
+mkdir -p "$MNT" "$EFI_STAGE"
+
+truncate -s 16G "$ROOTFS"
+mkfs.ext4 -F -L linux -E lazy_itable_init=1,lazy_journal_init=1 "$ROOTFS"
+mount -o loop "$ROOTFS" "$MNT"
+trap "sync; umount -lf $MNT 2>/dev/null || true" EXIT
+
+tar --one-file-system --xattrs --xattrs-include="*" --numeric-owner \
+    --exclude="./.dockerenv" \
+    --exclude="./out" \
+    --exclude="./repo" \
+    --exclude="./fedora-ref" \
+    --exclude="./proc/*" \
+    --exclude="./sys/*" \
+    --exclude="./dev/*" \
+    --exclude="./run/*" \
+    --exclude="./tmp/*" \
+    --exclude="./var/cache/dnf/*" \
+    --exclude="./var/cache/libdnf5/*" \
+    -C / -cf - . | tar -C "$MNT" --xattrs --xattrs-include="*" --numeric-owner -xf -
+
+mkdir -p "$MNT/proc" "$MNT/sys" "$MNT/dev" "$MNT/run" "$MNT/tmp" "$MNT/boot/efi" "$MNT/var/mnt/vendor/persist"
+chmod 1777 "$MNT/tmp"
+
+# Replace Docker bind-mounted network files cleanly inside target rootfs
+printf "armada-nabu\n" > "$MNT/etc/hostname"
+cat > "$MNT/etc/hosts" <<EOF
+127.0.0.1   localhost localhost.localdomain armada-nabu
+::1         localhost localhost.localdomain armada-nabu
+EOF
+rm -f "$MNT/etc/resolv.conf"
+ln -sf ../run/systemd/resolve/stub-resolv.conf "$MNT/etc/resolv.conf"
+
+# Package rEFInd + armada-nabu.efi + AndroidBootPkg.efi + DBKP
+mkdir -p "$EFI_STAGE/EFI/armada" "$EFI_STAGE/DBKP"
+cp -a /fedora-ref/efi-template/EFI/. "$EFI_STAGE/EFI/"
+cp -f /repo/efi-config/refind.conf "$EFI_STAGE/EFI/BOOT/refind.conf"
+cp -f /out/armada-nabu.efi "$EFI_STAGE/EFI/armada/armada-nabu.efi"
+cp -a /fedora-ref/DBKP/. "$EFI_STAGE/DBKP/"
+tar -C "$EFI_STAGE" -czf /out/armada-nabu-dualboot-efi.tar.gz EFI DBKP
+
+df -h "$MNT"
+sync
+umount "$MNT"
+trap - EXIT
+
+e2fsck -f -y "$ROOTFS" >/dev/null 2>&1 || true
+resize2fs -M "$ROOTFS"
+e2fsck -f -y "$ROOTFS" >/dev/null 2>&1 || true
+SZ=$(stat -c %s "$ROOTFS")
+PAD=$(( (SZ + 4095) / 4096 * 4096 ))
+[ "$PAD" -gt "$SZ" ] && truncate -s "$PAD" "$ROOTFS"
+if command -v img2simg >/dev/null 2>&1; then
+    echo "    Converting shrunk ext4 to Android sparse image for cross-platform fastboot..."
+    img2simg "$ROOTFS" "${ROOTFS}.simg" 4096
+    mv -f "${ROOTFS}.simg" "$ROOTFS"
+fi
+ls -lh "$ROOTFS" /out/armada-nabu.efi /out/armada-nabu-dualboot-efi.tar.gz
+echo "ROOTFS_EXPORT_SUCCESS"
+'
+
+cp -f "$REPO_ROOT/scripts/flash-dualboot.sh" "$OUT_DIR/flash-dualboot.sh"
+chmod +x "$OUT_DIR/flash-dualboot.sh"
+echo "==> Done! Artifacts in $OUT_DIR:"
+ls -lh "$OUT_DIR"

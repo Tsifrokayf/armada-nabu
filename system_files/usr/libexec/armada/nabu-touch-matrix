@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Manage runtime udev LIBINPUT_CALIBRATION_MATRIX for Xiaomi Pad 5 (nabu).
+# Gamescope only auto-associates i2c/usb touchscreens to rotated connectors;
+# nabu's Novatek NT36523 touch/pen live on virtual SPI input, so Gamescope
+# does not transform their coordinates on its own.
+# KDE Plasma (KWin Wayland) DOES transform them natively (including 4-way
+# auto-rotation via iio-sensor-proxy).
+# Therefore: enable the 270-deg landscape matrix while Gamescope runs, and
+# clear it on exit so KDE Plasma Desktop Mode + auto-rotation stay exact.
+
+RULE="/run/udev/rules.d/99-nabu-gamescope-touch.rules"
+MATRIX="${NABU_GAMESCOPE_TOUCH_MATRIX:-0 1 0 -1 0 1}"
+
+case "${1:-}" in
+  gamescope)
+    mkdir -p /run/udev/rules.d
+    cat > "$RULE" <<EOF
+ACTION!="remove", SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="NVTCapacitiveTouchScreen", ENV{LIBINPUT_CALIBRATION_MATRIX}="$MATRIX"
+ACTION!="remove", SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="NVTCapacitivePen", ENV{LIBINPUT_CALIBRATION_MATRIX}="$MATRIX"
+EOF
+    ;;
+  desktop|clear)
+    rm -f "$RULE"
+    ;;
+  *)
+    echo "usage: $0 {gamescope|desktop|clear}" >&2
+    exit 2
+    ;;
+esac
+
+udevadm control --reload-rules
+udevadm trigger --subsystem-match=input --action=change
+udevadm settle --timeout=3 || true

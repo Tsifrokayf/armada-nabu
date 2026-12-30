@@ -1,24 +1,32 @@
 # Armada OS for Xiaomi Pad 5 (`nabu`)
 
-Экспериментальный порт **[Armada OS](https://github.com/armada-os/armada)** (SteamOS-подобный ARM64 Linux: **Gamescope + Steam Game Mode + FEX-Emu + Proton + Turnip + KDE Plasma**) на **Xiaomi Pad 5 (`nabu`, Snapdragon 860 / SM8150-AC)** с поддержкой **Dual-Boot (HyperOS 3 + Armada OS)** и **быстрой зарядки до 33 Вт**.
+Порт **[Armada OS](https://github.com/armada-os/armada)** (SteamOS-подобный ARM64 Linux: **Gamescope + Steam Game Mode + FEX-Emu + Proton ARM64 + Mesa Turnip + KDE Plasma**) на **Xiaomi Pad 5 (`nabu`, Snapdragon 860 / SM8150-AC)** с поддержкой **Dual-Boot (HyperOS 3 + Armada OS)**, **разгона Adreno 640 до 692 МГц (+35% ПСП DDR)** и **быстрой зарядки до 33 Вт**.
 
 ## Что сделано и улучшено относительно апстрима
 
-1. **Улучшенное mainline-ядро Linux 7.4 (`nabu/7.4.y`)**:
-   - Основано на [Kumar-Jy/linux](https://github.com/Kumar-Jy/linux) (`nabu/7.4.y`) с поддержкой всего железа `nabu` (2.5K 120 Гц NT36523, тач + стилус, Adreno 640 675 МГц + Turnip, 4 динамика CS35L41, Wi-Fi/BT WCN3990, Iris VA-API, датчики, s2idle).
+1. **Улучшенное mainline-ядро Linux 7.4 (`7.4.0-armada-nabu`)**:
+   - Основано на [Kumar-Jy/linux](https://github.com/Kumar-Jy/linux) (`nabu/7.4.y`) с поддержкой всего железа `nabu` (2.5K 120 Гц NT36523, тач + стилус, Adreno 640 + Mesa Turnip Vulkan 1.3, 4 динамика CS35L41 с DSP-защитой PipeWire, Wi-Fi/BT WCN3990, Iris VA-API, датчики SSC, s2idle).
+   - **Разгон GPU Adreno 640 + память DDR** (`0002-arm64-dts-qcom-sm8150-nabu-gpu-692mhz-max-ddr-bw.patch`):
+     - Добавлена стабильная частота **`692 МГц`** (`TURBO = 0x180`, проверена под длительной нагрузкой без единого GMU hangcheck).
+     - Поднят лимит пропускной способности LPDDR4X для GPU с `6.22 ГБ/с` до **`8.37 ГБ/с`** (`+35%` ПСП, 2092 МГц).
    - **Быстрая зарядка (до 33 Вт)**:
-     - Аппаратная помпа **LN8000 2:1** + **USB-PD 9V/3A & PPS 5–12V/3A (33 Вт)** + встроенный демон **`armada-nabu-ppsd`**, динамически ведущий напряжение PPS `2 × Vbat + 0.35 В` с термо- и CV-контролем.
-     - Патч `qcom_smb5.c`: поднят PMIC FCC с `1.95 А` до **`3.0 А`** (+54% скорости на обычных зарядках/при низком заряде) и ускорен fallback APSD для USB-PD с `15 с` до **`3 с`**.
-     - Работает лимит заряда `charge_control_end_threshold` и телеметрия `armada-nabu-charge-status`.
-   - **Оверлей конфига ядра под Armada/Steam/FEX**: `CONFIG_SCHED_CLASS_EXT` (`scx_lavd`/`scx_cosmos`), `USERFAULTFD`, `SECCOMP_FILTER`, `BINFMT_MISC`, `UHID`/`UINPUT`, полный набор драйверов геймпадов (Steam, DualSense/DS4, Xbox `xpad`, Nintendo Switch, Logitech), ZRAM ZSTD (6 ГБ), `exfat`/`ntfs3`.
-2. **Интеграция в Armada OS**:
-   - Профиль устройства `/usr/lib/armada/devices/xiaomi-nabu.conf` + патчи `device-env` и `power-profiles.conf` под топологию SM8150-AC (`0-3` / `4-7` / `7`, Adreno 640 `675 МГц`).
-   - Поворот дисплея `270°` (альбомная ориентация `1600x2560@120Hz`) в Gamescope + KDE Plasma + udev-матрица тача и стилуса (`NVTCapacitiveTouchScreen` / `NVTCapacitivePen`).
-   - USB-C Ethernet gadget (`192.168.42.1`) + `sshd` для диагностики по кабелю.
-   - Замаскированы несовместимые с Dual-Boot bootc-службы (`armada-bootimg-sync`, `armada-esp-rename`, `bootc-fetch-apply-updates`, `pd-mapper`), чтобы Armada никогда не повредила разделы HyperOS 3.
-3. **Dual-Boot с HyperOS 3 (`rEFInd + DBKP`)**:
+     - Аппаратная помпа **LN8000 2:1** (`qcom-bms` + `qcom-bms-ln8000`) + **USB-PD 9V/3A & PPS 5–12V/3A (33 Вт)** + встроенный демон **`armada-nabu-ppsd`**, динамически ведущий напряжение PPS `2 × Vbat + 0.35 В` с термо- и CV-контролем.
+     - Патч `0001-qcom-smb5-fast-charge-3a-and-faster-pd-ramp.patch`: поднят PMIC FCC с `1.95 А` до **`3.0 А`** (+54% скорости на обычных зарядках/при низком заряде) и ускорен fallback APSD для USB-PD с `15 с` до **`3 с`**.
+     - Поддержка лимита заряда (`charge_control_end_threshold`) и телеметрии `armada-nabu-charge-status`.
+   - **Оверлей конфига ядра под Armada/Steam/FEX**: `CONFIG_SCHED_CLASS_EXT` (`scx_cosmos`), `DEBUG_INFO_BTF`, `USERFAULTFD`, `SECCOMP_FILTER`, `BINFMT_MISC`, `UHID`/`UINPUT`, полный набор драйверов геймпадов (Steam, DualSense/DS4, Xbox `xpad`, Nintendo Switch, Logitech), ZRAM ZSTD (`5.3 ГБ`), USB-C ECM/RNDIS gadget, `exfat`/`ntfs3`.
+2. **Оптимизация игр и эмуляции (FEX + Proton + Gamescope)**:
+   - Снято занижение частот CPU в профиле `balanced` (`schedutil` на полные **`1.79 / 2.42 / 2.96 ГГц`** вместо дефолтного `conservative` с урезанием до 1.92/2.23 ГГц).
+   - Игровой профиль `/etc/armada/game-tweaks.json` под SM8150-AC: привязка игр к мощным ядрам **`4-7` (Big+Prime)** + `wineTopology`, вынос Gamescope на малые ядра **`0-3`**, **`FEX Fast` (`TSOEnabled=0`)**, планировщик **`scx_cosmos`**, `nice=-10`, `cap_sys_nice=eip` на `gamescope`.
+   - Профиль устройства `/usr/lib/armada/devices/xiaomi-nabu.conf` с `ARMADA_GPU_STOCK_MAX_MHZ=692` и исправленный `device-quirks` для UEFI DMI (`"Pad 5"`).
+3. **Экран, тачскрин и датчики (Gamescope + KDE Plasma)**:
+   - Альбомная ориентация `2560x1600@120Hz` (`--force-orientation right --custom-refresh-rates 60,120 --fake-output-mm 236x148`) в Steam Game Mode.
+   - Динамический хук `nabu-touch-matrix` (`gamescope-session-plus@.service.d/99-nabu-touch-matrix.conf`): применяет матрицу поворота SPI-тача (`0 1 0 -1 0 1`) на время сессии Gamescope и автоматически снимает её при переходе в KDE Plasma Desktop, чтобы работала полноценная 4-сторонняя автоповоротная ориентация.
+   - Исправленный стек датчиков (`hexagonrpcd-sdsp` с drop-in `10-nabu-slpi.conf` + `libssc-0.4.4-3` + `iio-sensor-proxy-3.9-7`): активны акселерометр, датчик освещённости и приближения.
+   - USB-C Ethernet gadget + `sshd` для диагностики по кабелю, `0` упавших systemd-юнитов.
+4. **Dual-Boot с HyperOS 3 (`rEFInd + DBKP`)**:
    - Не трогает `userdata` (HyperOS 3) и `vendor_boot_a` (сохраняет кастомный DTB Android).
-   - Использует раздел `linux` (переименованный `win` 53 ГБ) + существующий `esp` с сенсорным меню **rEFInd** (`Armada OS` / `HyperOS 3`).
+   - Использует раздел `linux` (переименованный `win` ~53 ГБ, авторасширение через `x-systemd.growfs`) + существующий `esp` с сенсорным меню **rEFInd** (`Armada OS` / `HyperOS 3`).
+   - Образ `armada-nabu-rootfs.img` собирается в формате **Android sparse (`img2simg`)** для надёжной прошивки через `fastboot` на macOS, Linux и Windows.
 
 ## Быстрая установка (Dual-Boot)
 

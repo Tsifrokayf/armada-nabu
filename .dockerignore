@@ -1,0 +1,11 @@
+.git
+output
+build/xiaomi-nabu-fedora
+build/kernel/*.log
+build/kernel/stage
+build/kernel/linux-src
+*.img
+*.img.zst*
+*.efi
+*.tar.gz
+!build/kernel/nabu-kernel-payload.tar.gz

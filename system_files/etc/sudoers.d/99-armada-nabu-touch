@@ -1,0 +1,1 @@
+armada ALL=(root) NOPASSWD: /usr/libexec/armada/nabu-touch-matrix gamescope, /usr/libexec/armada/nabu-touch-matrix desktop, /usr/libexec/armada/nabu-touch-matrix clear

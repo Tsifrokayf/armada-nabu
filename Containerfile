@@ -21,20 +21,17 @@ RUN set -eux; \
 # 2. Install Xiaomi Pad 5 hardware firmware, ALSA UCM2, sensor/DSP daemons, VA-API, UKI tools, SSH
 RUN set -eux; \
     dnf install -y \
+        --disablerepo="terra*" \
         --repofrompath="nabu,file:///tmp/nabu-rpm-repo" \
         --nogpgcheck \
         --setopt=install_weak_deps=False \
         --allowerasing \
         xiaomi-nabu-firmware \
         xiaomi-nabu-alsa \
-        nabu-tablet-mode \
         nabu-autobrightness \
         nabu-pmac \
         nabu-torch \
-        iris-vaapi \
-        libssc \
-        hexagonrpcd \
-        iio-sensor-proxy \
+        psmisc \
         qrtr \
         rmtfs \
         tqftpserv \
@@ -44,6 +41,10 @@ RUN set -eux; \
         openssh-server \
         e2fsprogs \
         dosfstools; \
+    rpm -Uvh --nodeps --nosignature \
+        /tmp/nabu-rpm-repo/nabu-tablet-mode-*.rpm \
+        /tmp/nabu-rpm-repo/libssc-*.rpm \
+        /tmp/nabu-rpm-repo/iio-sensor-proxy-*.rpm; \
     rm -rf /tmp/nabu-rpm-repo; \
     dnf clean all || true
 
@@ -54,9 +55,12 @@ RUN set -eux; \
     chmod 0755 \
         /usr/libexec/armada/armada-nabu-ppsd \
         /usr/libexec/armada/armada-usbgadget \
+        /usr/libexec/armada/nabu-touch-matrix \
         /usr/libexec/nabu/nabu-uki-regenerate \
         /usr/bin/armada-nabu-charge-status \
-        /usr/bin/steam-now
+        /usr/bin/steam-now; \
+    chmod 0440 /etc/sudoers.d/99-armada-nabu-touch; \
+    setcap cap_sys_nice=eip /usr/bin/gamescope 2>/dev/null || true
 
 # 4. Integrate Xiaomi Pad 5 (SM8150-AC) into Armada's device-env and power-profiles.conf
 RUN python3 - <<'PY'
@@ -83,7 +87,7 @@ if "SM8150)" not in txt:
         : "${ARMADA_BIG_CORES=4-7}"
         : "${ARMADA_PRIME_CORES=7}"
         : "${ARMADA_IRQ_CORES=}"
-        : "${ARMADA_GPU_STOCK_MAX_MHZ:=675}"
+        : "${ARMADA_GPU_STOCK_MAX_MHZ:=692}"
         ;;
 """
     txt = txt.replace(soc_anchor, sm8150_case + soc_anchor, 1)
@@ -112,12 +116,28 @@ cpu_max_policy4=1612800
 cpu_max_policy7=1843200
 """
         pp.write_text(ptxt, encoding="utf-8")
+
+dq = Path("/usr/share/gamescope-session-plus/device-quirks")
+if dq.exists():
+    dtxt = dq.read_text(encoding="utf-8")
+    if "Xiaomi Pad 5" not in dtxt:
+        dtxt += """
+if [[ "$SYS_ID" == *"Xiaomi Pad 5"* || "$SYS_ID" == *"Pad 5"* ]]; then
+  ORIENTATION=right
+  CUSTOM_REFRESH_RATES=60,120
+  OUTPUT_CONNECTOR='*,DSI-1'
+  FAKE_OUTPUT_MM=236x148
+
+  export STEAM_DISPLAY_REFRESH_LIMITS=60,120
+fi
+"""
+        dq.write_text(dtxt, encoding="utf-8")
 PY
 
 # 5. Configure systemd units: enable nabu hardware + PPS fast-charge + SSH/USB-net;
 #    mask handheld/bootc-only units that could interfere with Dual-Boot ESP/boot_a.
 RUN set -eux; \
-    mkdir -p /mnt/vendor/persist /boot/efi/EFI/armada; \
+    mkdir -p /var/mnt/vendor/persist /boot/efi/EFI/armada; \
     systemctl enable \
         nabu-dsp-boot.service \
         nabu-tablet-mode.service \
@@ -128,8 +148,8 @@ RUN set -eux; \
         bluetooth.service \
         tqftpserv.service \
         rmtfs.service \
-        hexagonrpcd.service || true; \
-    systemctl enable hexagonrpcd-suspend.service hexagonrpcd-resume.service 2>/dev/null || true; \
+        hexagonrpcd-sdsp.service \
+        hexagonrpcd-resume.service || true; \
     systemctl --global enable nabu-autobrightness.service 2>/dev/null || true; \
     for u in \
         pd-mapper.service \
@@ -137,7 +157,9 @@ RUN set -eux; \
         armada-bootimg-sync.service \
         armada-update-reserve.service \
         armada-boot-hotkeys.service \
+        armada-controller-type.service \
         armada-mtp.service \
+        bootc-generic-growpart.service \
         bootc-fetch-apply-updates.timer \
         bootc-fetch-apply-updates.service \
         ostree-finalize-staged.service; do \

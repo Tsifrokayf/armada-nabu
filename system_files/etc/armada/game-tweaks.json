@@ -1,0 +1,18 @@
+{
+  "global": {
+    "cores": "big",
+    "fexProfile": "fast",
+    "gamescopeCores": "little",
+    "gamescopeNice": -20,
+    "gamescopeVulkanRealtime": true,
+    "hdr": "game",
+    "nice": -10,
+    "scheduler": "cosmos",
+    "thunks": {
+      "Vulkan": true,
+      "GL": true,
+      "drm": true
+    },
+    "wineTopology": true
+  }
+}
