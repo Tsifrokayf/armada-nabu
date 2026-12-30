@@ -56,6 +56,7 @@ UFS_DEVFREQ = Path("/sys/class/devfreq/1d84000.ufshc")
 CPUFREQ = Path("/sys/devices/system/cpu/cpufreq")
 BT_ERTM_PARAM = Path("/sys/module/bluetooth/parameters/disable_ertm")
 BT_IBS_DIR = Path("/sys/kernel/debug/bluetooth/hci0/ibs")
+BT_UART_PM_CONTROL = Path("/sys/devices/platform/soc@0/cc0000.geniqup/c8c000.serial/power/control")
 HID_DEVICES_DIR = Path("/sys/bus/hid/devices")
 
 AF_BLUETOOTH = 31
@@ -280,9 +281,10 @@ def _bt_active_acl_handles() -> list[int]:
 
 
 def _bt_qos_setup(sock: socket.socket, handle: int) -> int | None:
-    """Negotiate low ACL T_poll latency via HCI_QoS_Setup (OGF=0x02, OCF=0x0007)."""
+    """Negotiate minimum ACL T_poll latency via HCI_QoS_Setup (OGF=0x02, OCF=0x0007)."""
     op = (0x02 << 10) | 0x0007
-    for svc_type, req_lat_us in ((2, 3750), (1, 3750), (1, 7500)):
+    # WCN3990 hardware floor is 2500 us (4 slots); fall back gracefully on other chips.
+    for svc_type, req_lat_us in ((2, 2500), (2, 3750), (1, 3750), (1, 7500)):
         params = struct.pack("<HBBIIII", handle, 0, svc_type, 0, 0, req_lat_us, 0xFFFFFFFF)
         try:
             sock.send(struct.pack("<BHB", 1, op, len(params)) + params)
@@ -309,6 +311,19 @@ def _bt_qos_setup(sock: socket.socket, handle: int) -> int | None:
     return None
 
 
+def _bt_pin_uart_irq(cpu: int = 3) -> None:
+    """Move active BT GENI UART IRQ off noisy CPU 0 onto dedicated LITTLE core 3."""
+    try:
+        for line in Path("/proc/interrupts").read_text(encoding="utf-8", errors="ignore").splitlines():
+            if "qcom_geni_serial_uart0" not in line or "617" not in line:
+                continue
+            irq = line.split(":", 1)[0].strip()
+            if irq.isdigit():
+                write_text(Path(f"/proc/irq/{irq}/smp_affinity_list"), str(cpu))
+    except OSError:
+        pass
+
+
 def _bt_apply_link_policy(handles: list[int], policy: int, exit_sniff: bool, qos_lowlat: bool = False) -> dict[int, int]:
     neg_latencies: dict[int, int] = {}
     sock = None
@@ -329,6 +344,9 @@ def _bt_apply_link_policy(handles: list[int], policy: int, exit_sniff: bool, qos
                 lat = _bt_qos_setup(sock, h)
                 if lat is not None:
                     neg_latencies[h] = lat
+                # Write Automatic Flush Timeout (OGF=0x03, OCF=0x0028): 16 slots = 10ms
+                # Prevents stale HID packets from stalling the link on brief RF interference.
+                _bt_hci_cmd(sock, 0x03, 0x0028, struct.pack("<HH", h, 16))
         return neg_latencies
     except OSError:
         return neg_latencies
@@ -351,7 +369,7 @@ def has_bt_hid_device() -> bool:
 
 
 def _clear_bt_evdev_fuzz() -> int:
-    """Clear kernel EV_ABS fuzz on BT HID gamepads to avoid IIR stick smoothing lag."""
+    """Clear kernel EV_ABS fuzz & flat on BT HID gamepads to avoid smoothing/double-deadzone lag."""
     cleared = 0
     EVIOCGABS_BASE = 0x80184540
     EVIOCSABS_BASE = 0x401845C0
@@ -379,8 +397,8 @@ def _clear_bt_evdev_fuzz() -> int:
                             except OSError:
                                 continue
                             val, mn, mx, fuzz, flat, res = struct.unpack("<6i", buf)
-                            if fuzz > 0 and mx > mn:
-                                new_buf = struct.pack("<6i", val, mn, mx, 0, flat, res)
+                            if (fuzz > 0 or flat > 0) and mx > mn:
+                                new_buf = struct.pack("<6i", val, mn, mx, 0, 0, res)
                                 fcntl.ioctl(fd, EVIOCSABS_BASE + code, new_buf)
                                 cleared += 1
                     finally:
@@ -391,7 +409,7 @@ def _clear_bt_evdev_fuzz() -> int:
 
 
 def update_bt_low_latency(bt_state: dict) -> tuple[bool, list[int]]:
-    """Disable HCI Sniff/Hold, negotiate 3.75ms QoS T_poll, clear evdev fuzz, and tune IBS."""
+    """Disable HCI Sniff/Hold, negotiate 2.5ms QoS T_poll + 10ms FlushTO, clear evdev fuzz/flat, pin UART IRQ, and keep IBS/UART awake."""
     present = has_bt_hid_device()
     if present:
         handles = _bt_active_acl_handles()
@@ -399,6 +417,9 @@ def update_bt_low_latency(bt_state: dict) -> tuple[bool, list[int]]:
         if not bt_state["active"] or hset != bt_state["handles"]:
             if BT_ERTM_PARAM.exists():
                 write_text(BT_ERTM_PARAM, "Y")
+            if BT_UART_PM_CONTROL.exists():
+                write_text(BT_UART_PM_CONTROL, "on")
+            _bt_pin_uart_irq(3)
             if BT_IBS_DIR.is_dir():
                 write_text(BT_IBS_DIR / "tx_idle_delay", "60000")
                 write_text(BT_IBS_DIR / "wake_retrans", "10")
@@ -410,19 +431,21 @@ def update_bt_low_latency(bt_state: dict) -> tuple[bool, list[int]]:
             bt_state["qos_us"] = qos_lat
             qos_str = ", ".join(f"h{k}={v/1000:.2f}ms" for k, v in sorted(qos_lat.items())) or "default"
             print(
-                f"armada-nabu-isolator: BT HID low-latency active (handles={sorted(handles)}, SNIFF/HOLD off, IBS=60s, QoS={qos_str}, defuzzed={defuzzed})",
+                f"armada-nabu-isolator: BT HID low-latency active (handles={sorted(handles)}, SNIFF/HOLD off, FlushTO=10ms, UART=on/cpu3, IBS=60s, QoS={qos_str}, raw_axes={defuzzed})",
                 flush=True,
             )
         return True, sorted(handles)
 
     if bt_state["active"]:
+        if BT_UART_PM_CONTROL.exists():
+            write_text(BT_UART_PM_CONTROL, "auto")
         if BT_IBS_DIR.is_dir():
             write_text(BT_IBS_DIR / "tx_idle_delay", "2000")
             write_text(BT_IBS_DIR / "wake_retrans", "100")
         _bt_apply_link_policy([], 0x0007, exit_sniff=False)
         bt_state["active"] = False
         bt_state["handles"] = frozenset()
-        print("armada-nabu-isolator: BT HID disconnected, restored default IBS/Sniff policy", flush=True)
+        print("armada-nabu-isolator: BT HID disconnected, restored default IBS/UART/Sniff policy", flush=True)
     return False, []
 
 
@@ -833,6 +856,8 @@ def main() -> int:
         time.sleep(POLL_INTERVAL_SEC)
 
     if bt_state["active"]:
+        if BT_UART_PM_CONTROL.exists():
+            write_text(BT_UART_PM_CONTROL, "auto")
         if BT_IBS_DIR.is_dir():
             write_text(BT_IBS_DIR / "tx_idle_delay", "2000")
             write_text(BT_IBS_DIR / "wake_retrans", "100")
