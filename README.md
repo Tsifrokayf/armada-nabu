@@ -30,6 +30,7 @@
    - Альбомная ориентация `2560x1600@120Hz` (`--force-orientation right --custom-refresh-rates 60,120 --fake-output-mm 236x148`) в Steam Game Mode.
    - Динамический хук `nabu-touch-matrix` (`gamescope-session-plus@.service.d/99-nabu-touch-matrix.conf`): применяет матрицу поворота SPI-тача (`0 1 0 -1 0 1`) на время сессии Gamescope и автоматически снимает её при переходе в KDE Plasma Desktop, чтобы работала полноценная 4-сторонняя автоповоротная ориентация.
    - Исправленный стек датчиков (`hexagonrpcd-sdsp` с drop-in `10-nabu-slpi.conf` + `libssc-0.4.4-3` + `iio-sensor-proxy-3.9-7`): активны акселерометр, датчик освещённости и приближения.
+   - **Исправлен слабый приём Wi-Fi (WCN3990 / `ath10k_snoc`)**: сервис `armada-nabu-wifi-bdf` автоматически извлекает заводскую RF-калибровку Xiaomi Pad 5 (`bd_k82g.bin`) из раздела `modem_a` устройства и упаковывает её в `board-2.bin` + задаёт регдомен в `99-nabu-wifi.conf` (`+12 дБм` к уровню сигнала и `23 dBm` TX power вместо generic `linux-firmware`).
    - USB-C Ethernet gadget + `sshd` для диагностики по кабелю, `0` упавших systemd-юнитов.
 4. **Dual-Boot с HyperOS 3 (`rEFInd + DBKP`)**:
    - Не трогает `userdata` (HyperOS 3) и `vendor_boot_a` (сохраняет кастомный DTB Android).

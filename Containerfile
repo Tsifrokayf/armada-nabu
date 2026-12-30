@@ -55,6 +55,7 @@ RUN set -eux; \
     chmod 0755 \
         /usr/libexec/armada/armada-nabu-ppsd \
         /usr/libexec/armada/armada-nabu-isolator \
+        /usr/libexec/armada/armada-nabu-wifi-bdf \
         /usr/libexec/armada/armada-usbgadget \
         /usr/libexec/armada/nabu-touch-matrix \
         /usr/libexec/nabu/nabu-uki-regenerate \
@@ -145,6 +146,7 @@ RUN set -eux; \
         nabu-tablet-mode.service \
         armada-nabu-ppsd.service \
         armada-nabu-isolator.service \
+        armada-nabu-wifi-bdf.service \
         armada-usbgadget.service \
         sshd.service \
         NetworkManager.service \
