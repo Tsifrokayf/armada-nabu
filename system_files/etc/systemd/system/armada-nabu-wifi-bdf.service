@@ -1,9 +1,8 @@
 [Unit]
-Description=Install Xiaomi Pad 5 (K82) WCN3990 Wi-Fi RF Calibration (board-2.bin)
+Description=Install Xiaomi Pad 5 (K82) WCN3990 Wi-Fi & Bluetooth Factory Firmware/Calibration
 DefaultDependencies=no
 After=local-fs.target systemd-udev-settle.service
-Before=network-pre.target NetworkManager.service
-ConditionPathExists=!/usr/lib/firmware/ath10k/WCN3990/hw1.0/board-2.bin
+Before=network-pre.target NetworkManager.service bluetooth.service
 
 [Service]
 Type=oneshot

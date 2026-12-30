@@ -279,7 +279,38 @@ def _bt_active_acl_handles() -> list[int]:
     return handles
 
 
-def _bt_apply_link_policy(handles: list[int], policy: int, exit_sniff: bool) -> bool:
+def _bt_qos_setup(sock: socket.socket, handle: int) -> int | None:
+    """Negotiate low ACL T_poll latency via HCI_QoS_Setup (OGF=0x02, OCF=0x0007)."""
+    op = (0x02 << 10) | 0x0007
+    for svc_type, req_lat_us in ((2, 3750), (1, 3750), (1, 7500)):
+        params = struct.pack("<HBBIIII", handle, 0, svc_type, 0, 0, req_lat_us, 0xFFFFFFFF)
+        try:
+            sock.send(struct.pack("<BHB", 1, op, len(params)) + params)
+        except OSError:
+            return None
+        deadline = time.monotonic() + 0.5
+        while time.monotonic() < deadline:
+            rem = max(0.01, deadline - time.monotonic())
+            r, _, _ = select.select([sock], [], [], rem)
+            if not r:
+                break
+            data = sock.recv(512)
+            if len(data) >= 22 and data[0] == 4 and data[1] == 0x0D:
+                # QoS Setup Complete event
+                st, rh, _fl, _svc, _tr, _pb, neg_lat, _dv = struct.unpack_from("<BHBBIIII", data, 3)
+                if rh == handle:
+                    if st == 0:
+                        return neg_lat
+                    break
+            elif len(data) >= 7 and data[0] == 4 and data[1] == 0x0F:
+                # Command Status event
+                if struct.unpack_from("<H", data, 5)[0] == op and data[3] != 0:
+                    break
+    return None
+
+
+def _bt_apply_link_policy(handles: list[int], policy: int, exit_sniff: bool, qos_lowlat: bool = False) -> dict[int, int]:
+    neg_latencies: dict[int, int] = {}
     sock = None
     try:
         sock = socket.socket(AF_BLUETOOTH, socket.SOCK_RAW, BTPROTO_HCI)
@@ -294,9 +325,13 @@ def _bt_apply_link_policy(handles: list[int], policy: int, exit_sniff: bool) -> 
             if exit_sniff:
                 # Exit Sniff Mode (OGF=0x02, OCF=0x0004) — safe no-op if already Active
                 _bt_hci_cmd(sock, 0x02, 0x0004, struct.pack("<H", h))
-        return True
+            if qos_lowlat:
+                lat = _bt_qos_setup(sock, h)
+                if lat is not None:
+                    neg_latencies[h] = lat
+        return neg_latencies
     except OSError:
-        return False
+        return neg_latencies
     finally:
         if sock is not None:
             try:
@@ -315,8 +350,48 @@ def has_bt_hid_device() -> bool:
     return False
 
 
+def _clear_bt_evdev_fuzz() -> int:
+    """Clear kernel EV_ABS fuzz on BT HID gamepads to avoid IIR stick smoothing lag."""
+    cleared = 0
+    EVIOCGABS_BASE = 0x80184540
+    EVIOCSABS_BASE = 0x401845C0
+    try:
+        for entry in os.listdir(HID_DEVICES_DIR):
+            if not entry.startswith("0005:"):
+                continue
+            inp_root = HID_DEVICES_DIR / entry / "input"
+            if not inp_root.is_dir():
+                continue
+            for inp in os.listdir(inp_root):
+                for sub in os.listdir(inp_root / inp):
+                    if not sub.startswith("event"):
+                        continue
+                    dev = f"/dev/input/{sub}"
+                    try:
+                        fd = os.open(dev, os.O_RDWR)
+                    except OSError:
+                        continue
+                    try:
+                        for code in (0, 1, 2, 3, 4, 5):  # ABS_X/Y/Z/RX/RY/RZ
+                            buf = bytearray(24)
+                            try:
+                                fcntl.ioctl(fd, EVIOCGABS_BASE + code, buf)
+                            except OSError:
+                                continue
+                            val, mn, mx, fuzz, flat, res = struct.unpack("<6i", buf)
+                            if fuzz > 0 and mx > mn:
+                                new_buf = struct.pack("<6i", val, mn, mx, 0, flat, res)
+                                fcntl.ioctl(fd, EVIOCSABS_BASE + code, new_buf)
+                                cleared += 1
+                    finally:
+                        os.close(fd)
+    except OSError:
+        pass
+    return cleared
+
+
 def update_bt_low_latency(bt_state: dict) -> tuple[bool, list[int]]:
-    """Disable HCI Sniff/Hold and WCN3990 IBS UART sleep while a BT HID device is connected."""
+    """Disable HCI Sniff/Hold, negotiate 3.75ms QoS T_poll, clear evdev fuzz, and tune IBS."""
     present = has_bt_hid_device()
     if present:
         handles = _bt_active_acl_handles()
@@ -328,11 +403,14 @@ def update_bt_low_latency(bt_state: dict) -> tuple[bool, list[int]]:
                 write_text(BT_IBS_DIR / "tx_idle_delay", "60000")
                 write_text(BT_IBS_DIR / "wake_retrans", "10")
             # 0x0001 = ROLE_SWITCH only (disables HOLD=0x02, SNIFF=0x04, PARK=0x08)
-            _bt_apply_link_policy(handles, 0x0001, exit_sniff=True)
+            qos_lat = _bt_apply_link_policy(handles, 0x0001, exit_sniff=True, qos_lowlat=True)
+            defuzzed = _clear_bt_evdev_fuzz()
             bt_state["active"] = True
             bt_state["handles"] = hset
+            bt_state["qos_us"] = qos_lat
+            qos_str = ", ".join(f"h{k}={v/1000:.2f}ms" for k, v in sorted(qos_lat.items())) or "default"
             print(
-                f"armada-nabu-isolator: BT HID low-latency active (handles={sorted(handles)}, SNIFF/HOLD off, IBS=60s)",
+                f"armada-nabu-isolator: BT HID low-latency active (handles={sorted(handles)}, SNIFF/HOLD off, IBS=60s, QoS={qos_str}, defuzzed={defuzzed})",
                 flush=True,
             )
         return True, sorted(handles)
@@ -690,6 +768,7 @@ def main() -> int:
     signal.signal(signal.SIGINT, handle_stop)
 
     apply_static_baseline()
+    restore_ui_processes()
 
     mode = "NORMAL"
     last_game_seen = 0.0

@@ -21,6 +21,13 @@ OUT_BOARD = FW_DIR / "board-2.bin"
 STOCK_XZ = FW_DIR / "board-2.bin.xz"
 CANDIDATES = ("image/bd_k82g.bin", "image/bd_k82ug.bin", "image/bd_k82c.bin", "image/bdwlan.bin")
 
+BT_DEV = Path("/dev/disk/by-partlabel/bluetooth_a")
+QCA_BT_DIR = Path("/usr/lib/firmware/qca")
+BT_FILES = (
+    ("image/crbtfw32.tlv", QCA_BT_DIR / "crbtfw32.tlv", 0x01, 65536),
+    ("image/crnv32.bin", QCA_BT_DIR / "crnv32.bin", 0x04, 2048),
+)
+
 
 def pad4(data: bytes) -> bytes:
     rem = len(data) % 4
@@ -36,7 +43,51 @@ def make_entry(name: str, data: bytes) -> bytes:
     return make_ie(0, inner)
 
 
+def install_bt_firmware() -> None:
+    """Extract Xiaomi Pad 5 (K82) factory WCN3990 Bluetooth firmware & RF/PTA NVM."""
+    if not BT_DEV.exists() or not QCA_BT_DIR.is_dir():
+        return
+    if all(dst.is_file() and dst.stat().st_size >= min_sz for _, dst, _, min_sz in BT_FILES):
+        return
+
+    mnt = tempfile.mkdtemp(prefix="nabu-btfw-")
+    mounted = False
+    try:
+        subprocess.run(
+            ["/usr/bin/mount", "-o", "ro", str(BT_DEV), mnt],
+            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        mounted = True
+        for rel, dst, expected_type, min_sz in BT_FILES:
+            if dst.is_file() and dst.stat().st_size >= min_sz:
+                continue
+            src = Path(mnt) / rel
+            if not src.is_file():
+                continue
+            data = src.read_bytes()
+            if len(data) < min_sz or data[0] != expected_type:
+                continue
+            tlv_len = data[1] | (data[2] << 8) | (data[3] << 16)
+            if tlv_len + 4 != len(data):
+                continue
+            tmp = dst.with_suffix(".tmp")
+            tmp.write_bytes(data)
+            os.chmod(tmp, 0o644)
+            os.replace(tmp, dst)
+            print(f"armada-nabu-wifi-bdf: installed {dst} ({len(data)}B) from bluetooth_a/{rel}", flush=True)
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"armada-nabu-wifi-bdf: bt firmware skipped ({exc})", file=sys.stderr)
+    finally:
+        if mounted:
+            subprocess.run(["/usr/bin/umount", mnt], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            os.rmdir(mnt)
+        except OSError:
+            pass
+
+
 def main() -> int:
+    install_bt_firmware()
     if OUT_BOARD.exists() and OUT_BOARD.stat().st_size > 26000:
         return 0
     if not MODEM_DEV.exists() or not FW_DIR.is_dir():
