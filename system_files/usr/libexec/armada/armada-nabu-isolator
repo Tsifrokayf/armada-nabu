@@ -30,8 +30,15 @@ import time
 from pathlib import Path
 
 LITTLE_CORES = frozenset((0, 1, 2, 3))
+BIG_ONLY_CORES = frozenset((4, 5, 6))
+PRIME_CORE = frozenset((7,))
 BIG_CORES = frozenset((4, 5, 6, 7))
 ALL_CORES = frozenset((0, 1, 2, 3, 4, 5, 6, 7))
+
+CLK_TCK = float(os.sysconf("SC_CLK_TCK"))
+PRIME_MIN_PCT = 25.0
+PRIME_EXCLUSIVE_PCT = 60.0
+PRIME_SWITCH_HYSTERESIS_PCT = 15.0
 
 POLL_INTERVAL_SEC = 2.0
 EXIT_DEBOUNCE_SEC = 15.0
@@ -285,18 +292,87 @@ def discover_games() -> tuple[set[int], list[str], str]:
     return game_pids, labels[:6], source
 
 
-def pin_game_pids(game_pids: set[int]) -> int:
-    """Strictly isolate every game thread onto Big+Prime 4-7 (never 0-3)."""
+def read_tid_cpu_ticks(pid: int, tid: int) -> int | None:
+    """Read utime + stime ticks from /proc/<pid>/task/<tid>/stat."""
+    try:
+        raw = Path(f"/proc/{pid}/task/{tid}/stat").read_text(encoding="utf-8", errors="ignore")
+        rparen = raw.rfind(")")
+        if rparen < 0:
+            return None
+        fields = raw[rparen + 2:].split()
+        # After ')': index 0=state(3), 11=utime(14), 12=stime(15)
+        if len(fields) > 12:
+            return int(fields[11]) + int(fields[12])
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def select_prime_thread(
+    game_pids: set[int],
+    prev_ticks: dict[int, int],
+    dt: float,
+    current_prime: int,
+) -> tuple[int, str, float, bool]:
+    """Identify the single hottest game thread to pin onto Prime core 7 (2.96 GHz)."""
+    cur_ticks: dict[int, int] = {}
+    rates: dict[int, tuple[float, str]] = {}
+    denom = max(dt, 0.2) * CLK_TCK
+
+    for pid in game_pids:
+        comm = get_comm(pid)
+        cl = comm.lower()
+        # Exclude Wine system helpers from stealing Prime core 7 from the game engine
+        if cl in WINE_AUX_EXES or cl == "wineserver":
+            continue
+        for tid in process_tids(pid):
+            ticks = read_tid_cpu_ticks(pid, tid)
+            if ticks is None:
+                continue
+            cur_ticks[tid] = ticks
+            prev = prev_ticks.get(tid)
+            if prev is not None and ticks >= prev:
+                pct = (ticks - prev) / denom * 100.0
+                tcomm = read_text(Path(f"/proc/{pid}/task/{tid}/comm"), comm) or comm
+                rates[tid] = (pct, tcomm)
+
+    prev_ticks.clear()
+    prev_ticks.update(cur_ticks)
+
+    if not rates:
+        return 0, "", 0.0, False
+
+    best_tid = max(rates, key=lambda t: rates[t][0])
+    best_pct, best_comm = rates[best_tid]
+
+    # Hysteresis: keep current Prime thread unless another thread clearly leads it
+    if current_prime in rates:
+        cur_pct, cur_comm = rates[current_prime]
+        if cur_pct >= PRIME_MIN_PCT and best_pct < cur_pct + PRIME_SWITCH_HYSTERESIS_PCT:
+            return current_prime, cur_comm, cur_pct, cur_pct >= PRIME_EXCLUSIVE_PCT
+
+    if best_pct >= PRIME_MIN_PCT:
+        return best_tid, best_comm, best_pct, best_pct >= PRIME_EXCLUSIVE_PCT
+
+    return 0, "", 0.0, False
+
+
+def pin_game_pids(game_pids: set[int], prime_tid: int = 0, prime_exclusive: bool = False) -> int:
+    """Strictly isolate game threads onto Big+Prime 4-7, steering hottest thread to Prime 7."""
     tids_touched = 0
+    other_pool = BIG_ONLY_CORES if (prime_tid and prime_exclusive) else BIG_CORES
     for pid in game_pids:
         for tid in process_tids(pid):
             try:
                 cur = os.sched_getaffinity(tid)
-                # Keep any intentional subset strictly inside 4-7; clamp anything touching 0-3
-                if not cur or not cur.issubset(BIG_CORES):
-                    target = (cur & BIG_CORES) or BIG_CORES
-                    os.sched_setaffinity(tid, target)
-                    tids_touched += 1
+                if tid == prime_tid:
+                    if cur != PRIME_CORE:
+                        os.sched_setaffinity(tid, PRIME_CORE)
+                        tids_touched += 1
+                else:
+                    if cur != other_pool:
+                        os.sched_setaffinity(tid, other_pool)
+                        tids_touched += 1
                 pol = get_policy(tid)
                 if pol in (os.SCHED_OTHER, os.SCHED_BATCH):
                     if os.getpriority(os.PRIO_PROCESS, tid) > -10:
@@ -429,13 +505,28 @@ def reclaim_background_ram() -> None:
         write_text(reclaim_path, str(128 * 1024 * 1024))
 
 
-def write_status(mode: str, game_pids: set[int], labels: list[str], source: str, debounce_left: float) -> None:
+def write_status(
+    mode: str,
+    game_pids: set[int],
+    labels: list[str],
+    source: str,
+    debounce_left: float,
+    prime_tid: int = 0,
+    prime_comm: str = "",
+    prime_pct: float = 0.0,
+    prime_exclusive: bool = False,
+) -> None:
     payload = {
         "mode": mode,
         "source": source,
         "games": labels,
         "game_pid_count": len(game_pids),
         "game_cores": "4-7",
+        "prime_core": 7,
+        "prime_tid": prime_tid,
+        "prime_comm": prime_comm,
+        "prime_cpu_pct": round(prime_pct, 1),
+        "prime_exclusive": prime_exclusive,
         "background_cores": "0-3",
         "debounce_remaining_s": round(max(0.0, debounce_left), 1),
         "updated_at": int(time.time()),
@@ -463,14 +554,19 @@ def main() -> int:
 
     mode = "NORMAL"
     last_game_seen = 0.0
+    last_poll_ts = time.monotonic()
     last_labels: list[str] = []
     last_source = "none"
+    prev_tid_ticks: dict[int, int] = {}
+    prime_tid = 0
 
-    print("armada-nabu-isolator: started (Big+Prime 4-7 for games, LITTLE 0-3 for OS/UI/IRQ)", flush=True)
+    print("armada-nabu-isolator: started (Big+Prime 4-7 for games + dynamic Prime 7 steering, LITTLE 0-3 for OS/UI/IRQ)", flush=True)
     write_status("NORMAL", set(), [], "none", 0.0)
 
     while running:
         now = time.monotonic()
+        dt = now - last_poll_ts
+        last_poll_ts = now
         game_pids, labels, source = discover_games()
 
         if game_pids:
@@ -479,13 +575,27 @@ def main() -> int:
             last_source = source
             if mode != "GAME":
                 mode = "GAME"
+                prev_tid_ticks.clear()
+                prime_tid = 0
                 print(f"armada-nabu-isolator: -> GAME mode ({', '.join(labels)} via {source})", flush=True)
                 reclaim_background_ram()
-            pin_game_pids(game_pids)
+            new_prime, prime_comm, prime_pct, prime_excl = select_prime_thread(
+                game_pids, prev_tid_ticks, dt, prime_tid
+            )
+            if new_prime != prime_tid and new_prime:
+                excl_tag = "exclusive" if prime_excl else "shared"
+                print(
+                    f"armada-nabu-isolator: Prime core 7 -> TID {new_prime} ({prime_comm}, {prime_pct:.0f}%, {excl_tag})",
+                    flush=True,
+                )
+            prime_tid = new_prime
+            pin_game_pids(game_pids, prime_tid, prime_excl)
             offload_background_ui(game_pids)
             apply_game_hw_boost()
-            write_status("GAME", game_pids, labels, source, 0.0)
+            write_status("GAME", game_pids, labels, source, 0.0, prime_tid, prime_comm, prime_pct, prime_excl)
         else:
+            prev_tid_ticks.clear()
+            prime_tid = 0
             if mode == "GAME":
                 elapsed = now - last_game_seen
                 if elapsed < EXIT_DEBOUNCE_SEC:

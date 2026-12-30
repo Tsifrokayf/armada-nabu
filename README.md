@@ -19,7 +19,9 @@
      - Поддержка лимита заряда (`charge_control_end_threshold`) и телеметрии `armada-nabu-charge-status`.
    - **Оверлей конфига под Armada/Steam/FEX**: `CONFIG_SCHED_CLASS_EXT` + `DEBUG_INFO_BTF`, `USERFAULTFD`, `SECCOMP_FILTER`, `BINFMT_MISC`, `UHID`/`UINPUT`, полный набор драйверов геймпадов (Steam, DualSense/DS4, Xbox `xpad`, Nintendo Switch, Logitech), ZRAM ZSTD (`5.3 ГБ`) + MGLRU, USB-C ECM/RNDIS gadget, `exfat`/`ntfs3`, `/proc/config.gz`.
 2. **Жёсткая изоляция ядер и игровая оптимизация (`armada-nabu-isolator`)**:
-   - **Игры строго на мощных ядрах Big+Prime (`4–7`, `2.42 / 2.96 ГГц`)** — никогда не попадают на слабые A55 `0–3` (емкость `294` против `837/1024`), с `WINE_CPU_TOPOLOGY`, `FEX Fast` (`TSOEnabled=0`), `EEVDF`, `nice=-10` и `ionice BE 0`.
+   - **Игры строго на мощных ядрах Big+Prime (`4–7`, `2.42 / 2.96 ГГц`) + динамический Prime-пиннинг**:
+     - Ни один поток игры не попадает на слабые A55 `0–3` (емкость `294` против `837/1024`); активны `WINE_CPU_TOPOLOGY`, `FEX Fast` (`TSOEnabled=0`), `EEVDF`, `nice=-10` и `ionice BE 0`.
+     - Самый горячий поток игры (главный поток движка или `dxvk-cs`, замеряется каждые 2 с по дельте тиков `/proc/*/task/*/stat` с гистерезисом `15%`) автоматически закрепляется на **Prime-ядре `7` (`2.96 ГГц`)**; при нагрузке `≥60%` остальные потоки игры уводятся на 3 выделенных Big-ядра `4–6` (`2.42 ГГц`), чтобы никто не вытеснял главный поток с Prime-ядра.
    - **Полная разгрузка ОС и фона на малые ядра (`0–3`, `1.79 ГГц`)**:
      - Постоянно на `0–3`: все аппаратные прерывания (`ARMADA_IRQ_CORES=0-3`), unbound kernel workqueues (`cpumask=0f`), весь `system.slice`, `pipewire` / `pipewire-pulse` / `wireplumber`.
      - Во время игры на `0–3`: `gamescope-wl` (`nice=-15`), `Xwayland` (`nice=-5`), `steam` (`nice=5`), все 8 процессов `steamwebhelper` (`nice=10`, idle I/O).
