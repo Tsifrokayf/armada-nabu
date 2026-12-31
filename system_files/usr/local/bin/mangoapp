@@ -1,0 +1,14 @@
+#!/bin/sh
+# Wrapper for /usr/bin/mangoapp on Xiaomi Pad 5 (nabu).
+# Loads libnabu-mango-shim.so (maps Adreno 640 2c00000.gpu, qcom-battery,
+# and Prime core cpu7 temp) and custom nabu presets with battery temp & watts.
+if [ -r /etc/MangoHud/presets.conf ] && [ -z "${MANGOHUD_PRESETSFILE:-}" ]; then
+    export MANGOHUD_PRESETSFILE="/etc/MangoHud/presets.conf"
+fi
+if [ -r /usr/lib64/libnabu-mango-shim.so ]; then
+    case ":${LD_PRELOAD:-}:" in
+        *:/usr/lib64/libnabu-mango-shim.so:*) ;;
+        *) export LD_PRELOAD="/usr/lib64/libnabu-mango-shim.so${LD_PRELOAD:+:$LD_PRELOAD}" ;;
+    esac
+fi
+exec /usr/bin/mangoapp "$@"

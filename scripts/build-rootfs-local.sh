@@ -91,12 +91,30 @@ chmod 0755 \
     /usr/libexec/armada/armada-nabu-wifi-bdf \
     /usr/libexec/armada/armada-usbgadget \
     /usr/libexec/armada/gamescope-nabu \
+    /usr/libexec/armada/nabu-als-bridge \
+    /usr/libexec/armada/nabu-hud-batt \
     /usr/libexec/armada/nabu-touch-matrix \
+    /usr/share/decky-plugins/armada-touch-controls/bin/armada-touch-overlay \
     /usr/lib64/libVkLayer_armada_nabu_gs_opt.so \
+    /usr/lib64/libnabu-mango-shim.so \
     /usr/libexec/nabu/nabu-uki-regenerate \
+    /usr/local/bin/mangoapp \
     /usr/bin/armada-nabu-charge-status \
     /usr/bin/armada-nabu-perf-status \
+    /usr/bin/armada-nabu-update \
+    /usr/bin/nabu-bypass \
     /usr/bin/steam-now
+chown -R root:root \
+    /usr/share/decky-plugins/armada-touch-controls \
+    /usr/share/decky-plugins/armada-nabu-power \
+    /usr/libexec/armada/nabu-als-bridge \
+    /usr/libexec/armada/nabu-hud-batt \
+    /usr/libexec/armada/armada-nabu-ppsd \
+    /usr/lib64/libnabu-mango-shim.so \
+    /usr/local/bin/mangoapp \
+    /etc/MangoHud \
+    /etc/systemd/system/hexagonrpcd-sdsp.service.d \
+    /etc/inputplumber/devices/05-armada-touch-ignore.yaml
 chmod 0440 /etc/sudoers.d/99-armada-nabu-touch
 setcap cap_sys_nice=eip /usr/bin/gamescope 2>/dev/null || true
 
@@ -163,6 +181,7 @@ if [[ "$SYS_ID" == *"Xiaomi Pad 5"* || "$SYS_ID" == *"Pad 5"* ]]; then
   FAKE_OUTPUT_MM=236x148
 
   export STEAM_DISPLAY_REFRESH_LIMITS=60,120
+  export STEAM_ENABLE_DYNAMIC_BACKLIGHT=1
 fi
 """
         dq.write_text(dtxt, encoding="utf-8")
@@ -176,6 +195,7 @@ mkdir -p /var/mnt/vendor/persist /boot/efi/EFI/armada
 systemctl enable \
     nabu-dsp-boot.service \
     nabu-tablet-mode.service \
+    nabu-als-bridge.service \
     armada-nabu-ppsd.service \
     armada-nabu-isolator.service \
     armada-nabu-wifi-bdf.service \
@@ -219,6 +239,26 @@ test -x /usr/libexec/armada/gamescope-nabu
 test -x /usr/libexec/armada/armada-nabu-isolator
 test -x /usr/libexec/armada/armada-nabu-wifi-bdf
 test -x /usr/libexec/armada/armada-nabu-ppsd
+test -x /usr/libexec/armada/nabu-als-bridge
+test -f /etc/udev/rules.d/95-nabu-virtual-als.rules
+test -f /usr/share/steamos-manager/devices/sm8150.toml
+grep -q "CONFIG_ANDROID_BINDER_IPC_RUST=y" "/usr/lib/modules/${KVER}/config"
+grep -q "CONFIG_EROFS_FS=y" "/usr/lib/modules/${KVER}/config"
+grep -q "CONFIG_NABU_VIRTUAL_ALS=y" "/usr/lib/modules/${KVER}/config"
+grep -q "STEAM_ENABLE_DYNAMIC_BACKLIGHT=1" /etc/gamescope-session-plus/sessions.d/steam
+test -x /usr/share/decky-plugins/armada-touch-controls/bin/armada-touch-overlay
+test -f /usr/share/decky-plugins/armada-touch-controls/dist/index.js
+test -f /usr/share/decky-plugins/armada-nabu-power/main.py
+test -f /usr/share/decky-plugins/armada-nabu-power/dist/index.js
+test -x /usr/bin/nabu-bypass
+test -x /usr/bin/armada-nabu-update
+test -x /usr/lib64/libnabu-mango-shim.so
+test -x /usr/libexec/armada/nabu-hud-batt
+test -x /usr/local/bin/mangoapp
+test -f /etc/MangoHud/presets.conf
+test -f /etc/environment.d/60-nabu-mangohud.conf
+test -f /etc/udev/rules.d/98-nabu-hide-touchpad-joystick.rules
+test -f /etc/tmpfiles.d/95-nabu-charge-control.conf
 test -f /etc/udev/rules.d/60-media.rules
 test -f /etc/udev/rules.d/61-armada-nabu-bt-hidraw.rules
 test -f /etc/tmpfiles.d/90-armada-nabu-mm.conf
@@ -256,7 +296,7 @@ fi
 for svc in steamos-update steamos-select-branch; do
     cat > "/usr/bin/$svc" <<'EOF'
 #!/usr/bin/env bash
-echo "Armada-Nabu Dual-Boot uses a plain ext4 rootfs; download the latest release from github.com/Tsifrokayf/armada-nabu to upgrade." >&2
+echo "Armada-Nabu Dual-Boot uses a plain ext4 rootfs; run 'sudo armada-nabu-update' (or download armada-nabu-update.tar.gz from github.com/Tsifrokayf/armada-nabu) to upgrade in place." >&2
 exit 1
 EOF
     chmod 0755 "/usr/bin/$svc"
@@ -289,10 +329,33 @@ mkdir -p /var/home/armada/.config
 cp -f /repo/system_files/etc/xdg/kwinoutputconfig.json /var/home/armada/.config/kwinoutputconfig.json
 chown -R 1000:1000 /var/home/armada/.config 2>/dev/null || true
 
+# Pre-seed bundled Decky plugins (Armada Touch Controls + Nabu Power) into /var/home/armada/homebrew/plugins
+# (armada-decky-sync.service also keeps them synced on boot).
+if [ -x /usr/lib/decky-loader/armada-decky-sync ]; then
+    /usr/lib/decky-loader/armada-decky-sync || true
+fi
+mkdir -p /var/home/armada/homebrew/plugins /var/home/armada/homebrew/settings /var/home/armada/homebrew/services
+for plug in armada-touch-controls armada-nabu-power; do
+    rm -rf "/var/home/armada/homebrew/plugins/${plug}"
+    cp -a "/usr/share/decky-plugins/${plug}" "/var/home/armada/homebrew/plugins/${plug}"
+done
+chown -R 1000:1000 /var/home/armada/homebrew 2>/dev/null || true
+
+cat > /etc/armada-nabu-release <<EOF
+VERSION=$(date -u +"%Y.%m.%d")
+KERNEL=${KVER}
+BUILT_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+EOF
+
 echo "==> [7/7] Creating sparse ext4 rootfs, copying tree, packaging rEFInd/DBKP & shrinking"
 OUTPUT_FORMAT="${OUTPUT_FORMAT:-simg}"
 if [ "$OUTPUT_FORMAT" = "zst-parts" ]; then
-    ROOTFS=/tmp/armada-nabu-rootfs.raw.img
+    TMP_AVAIL_KB=$(df -Pk /tmp | awk 'NR==2{print $4}')
+    if [ "${TMP_AVAIL_KB:-0}" -ge 13500000 ]; then
+        ROOTFS=/tmp/armada-nabu-rootfs.raw.img
+    else
+        ROOTFS=/out/.armada-nabu-rootfs.raw.img
+    fi
 else
     ROOTFS=/out/armada-nabu-rootfs.img
 fi
@@ -306,16 +369,16 @@ mkfs.ext4 -F -L linux -E lazy_itable_init=1,lazy_journal_init=1 "$ROOTFS"
 mount -o loop "$ROOTFS" "$MNT"
 trap "sync; umount -lf $MNT 2>/dev/null || true" EXIT
 
-tar --one-file-system --xattrs --xattrs-include="*" --numeric-owner \
+tar --one-file-system --warning=no-file-changed --xattrs --xattrs-include="*" --numeric-owner \
     --exclude="./.dockerenv" \
     --exclude="./out" \
     --exclude="./repo" \
     --exclude="./fedora-ref" \
-    --exclude="./proc/*" \
-    --exclude="./sys/*" \
-    --exclude="./dev/*" \
-    --exclude="./run/*" \
-    --exclude="./tmp/*" \
+    --exclude="./proc" \
+    --exclude="./sys" \
+    --exclude="./dev" \
+    --exclude="./run" \
+    --exclude="./tmp" \
     --exclude="./var/cache/dnf/*" \
     --exclude="./var/cache/libdnf5/*" \
     -C / -cf - . | tar -C "$MNT" --xattrs --xattrs-include="*" --numeric-owner -xf -
@@ -373,7 +436,8 @@ echo "ROOTFS_EXPORT_SUCCESS"
 CONTAINER_EOF
 
 cp -f "$REPO_ROOT/scripts/flash-dualboot.sh" "$OUT_DIR/flash-dualboot.sh"
-chmod +x "$OUT_DIR/flash-dualboot.sh"
+cp -f "$REPO_ROOT/scripts/update-armada-nabu.sh" "$OUT_DIR/update-armada-nabu.sh"
+chmod +x "$OUT_DIR/flash-dualboot.sh" "$OUT_DIR/update-armada-nabu.sh"
 for f in flash-dualboot.ps1 flash-dualboot.bat; do
     if [ -f "$REPO_ROOT/scripts/$f" ]; then
         cp -f "$REPO_ROOT/scripts/$f" "$OUT_DIR/$f"

@@ -12,20 +12,31 @@ A port of **[Armada OS](https://github.com/armada-os/armada)** (SteamOS-like ARM
 
 ## What Was Built to Make the Port Work
 
-1. **Mainline Linux 7.4 Kernel + Unified Kernel Image (`7.4.0-armada-nabu+`)**:
-   - Based on [Kumar-Jy/linux](https://github.com/Kumar-Jy/linux) (`nabu/7.4.y`) with full Xiaomi Pad 5 hardware bring-up: 2.5K 120 Hz NT36523 panel, touchscreen + Xiaomi Smart Pen stylus, Adreno 640 + Mesa Turnip Vulkan 1.3, quad CS35L41 speakers with PipeWire DSP protection, WCN3990 Wi-Fi/Bluetooth, Qualcomm Iris hardware video decoder, SLPI sensors, and `s2idle` deep sleep.
-   - Kernel config expanded for Armada/Steam/FEX: `SCHED_CLASS_EXT` + `DEBUG_INFO_BTF`, `USERFAULTFD`, `SECCOMP_FILTER`, `BINFMT_MISC`, `UHID`/`UINPUT`, full gamepad driver suite (Steam, DualSense/DS4, Xbox `xpad`, Nintendo Switch, Logitech), ZRAM `zstd` (`5.3 GB`) + MGLRU, USB-C Ethernet gadget, `exfat`/`ntfs3`, and `/proc/config.gz`.
+1. **Mainline Linux 7.4 Kernel + Unified Kernel Image (`7.4.0-armada-nabu`)**:
+   - Based on [Kumar-Jy/linux](https://github.com/Kumar-Jy/linux) (`nabu/7.4.y`) with full Xiaomi Pad 5 hardware bring-up: 2.5K 120 Hz NT36523 panel, touchscreen + Xiaomi Smart Pen stylus, Adreno 640 + Mesa Turnip Vulkan 1.3, quad CS35L41 speakers with PipeWire DSP protection, WCN3990 Wi-Fi/Bluetooth, Qualcomm Iris hardware video decoder, SLPI sensors, front camera `ov8856`, and `s2idle` deep sleep.
+   - Kernel config expanded for Armada/Steam/FEX and Android app support (Lepton): `SCHED_CLASS_EXT` + `DEBUG_INFO_BTF`, `USERFAULTFD`, `SECCOMP_FILTER`, `BINFMT_MISC`, `ANDROID_BINDER_IPC_RUST`, `EROFS_FS`, `NABU_VIRTUAL_ALS`, `UHID`/`UINPUT`, full gamepad driver suite (Steam, DualSense/DS4, Xbox `xpad`, Nintendo Switch, Logitech), ZRAM `zstd` (`5.3 GB`) + MGLRU, USB-C Ethernet gadget, `exfat`/`ntfs3`, and `/proc/config.gz`.
    - Automated **UKI** generation (`armada-nabu.efi` = `vmlinuz` + `dracut` initramfs with early firmware + `sm8150-xiaomi-nabu.dtb` + `cmdline`) and clean Armada profile integration (`device-env`, `xiaomi-nabu.conf`, `device-quirks`, masking conflicting handheld/bootc-only units).
-2. **2.5K 120 Hz Display, Touchscreen & Auto-Rotation**:
+2. **2.5K 120 Hz Display, Touchscreen, Dual-Sensor Adaptive Brightness & Auto-Rotation**:
    - Native landscape `2560×1600 @ 60/120 Hz` (`--force-orientation right --custom-refresh-rates 60,120 --fake-output-mm 236x148`) in Steam Game Mode.
    - Dynamic **`nabu-touch-matrix`** hook: applies the SPI touch rotation matrix (`0 1 0 -1 0 1`) during Gamescope sessions and automatically removes it when switching to **KDE Plasma Desktop**, enabling full 4-way accelerometer auto-rotation and stylus support.
-   - Fixed Qualcomm SSC sensor stack (`hexagonrpcd-sdsp` with `10-nabu-slpi.conf` drop-in + `libssc-0.4.4-3` + `iio-sensor-proxy-3.9-7` + `nabu-autobrightness`): accelerometer, ambient light sensor, and proximity sensor active out of the box.
-3. **Hardware & Upstream Linux Bug Fixes**:
-   - **PMIC RTC (`/dev/rtc0`) & `qcom-fg` Fuel Gauge (`0005`)**: fixed an upstream Linux 7.4 bug in `drivers/nvmem/qcom-spmi-sdam.c` where `sdam_config.size = 128` rejected valid SDAM register offsets `0x80..0xBF` with `-ERANGE` (`-34`). Exposing the full `231`-byte register range restores `/dev/rtc0` (`rtc-pm8xxx`, accurate time preserved across cold boots without network) and `qcom-fg` learned capacity/cycle persistence.
-   - **Qualcomm Iris Hardware Video Decode (V4L2 / VA-API)**: added `/dev/video-dec0` & `/dev/video-enc0` udev symlinks (`60-media.rules`) and `LIBVA_DRIVER_NAME=msm`, enabling hardware H.264/HEVC/VP9 decode with zero `video-dec0` errors in Steam/browsers.
-   - **Fixed Weak Wi-Fi (`+12 dBm` / `23 dBm` TX) & Outdated Bluetooth Firmware (`armada-nabu-wifi-bdf`)**: automatically extracts Xiaomi Pad 5 K82 factory Wi-Fi RF calibration (`bd_k82g.bin` → `board-2.bin`, up to `866.7 MBit/s` and `1.2 ms` ping) from `modem_a/b` and factory 2024 Bluetooth firmware (`crbtfw32.tlv` `BTFM.CHE.3.2.1-00244` + calibrated `crnv32.bin`, replacing 2019 stock firmware) from `bluetooth_a/b`.
+   - **Real-Time Dual-Sensor Adaptive Brightness (`nabu-als-bridge` + patch `0006`)**: Xiaomi Pad 5's stock ALS sits on the back next to the flash and flickers whenever a hand or case covers it. `nabu-als-bridge` samples the front selfie camera (`ov8856`, minimal resolution; patch `0007` silences `dmesg` spam) as the stable primary light sensor fused with the rear ALS into a virtual IIO sensor wired directly into SteamOS's native **Adaptive Brightness** toggle (`STEAM_ENABLE_DYNAMIC_BACKLIGHT=1`).
+   - Fixed Qualcomm SSC sensor stack (`hexagonrpcd-sdsp` with boot-race-safe `10-nabu-slpi.conf` drop-in + `libssc-0.4.4-3` + `iio-sensor-proxy-3.9-7` + `nabu-autobrightness`).
+3. **Built-In Decky Plugins (Auto RU / EN Language) & Full MangoHud Telemetry**:
+   - **On-Screen Gamepad v4 (`Armada Touch Controls`)**: zero-FPS-impact multi-touch controller rendered on Gamescope's `notificationWindow` layer with analytical spring physics:
+     - **Full-Screen Visual Layout Editor**: drag, resize, rebind, recolor, add, or delete any control (buttons, sticks, triggers, pedals, touchpads, touch-aim zone, mouse clicks) directly on screen with grid snapping.
+     - **Steam Deck Controller Preset**: dual capacitive square touchpads (`PAD L` / `PAD R`: mouse + tap-click, camera stick, D-Pad, or scroll wheel) plus `L4/L5/R4/R5` back grip paddles.
+     - **Hybrid Mobile Shooter Mode (`Hybrid FPS`)**: floating left thumbstick + full right-half touch-look camera surface (**Right Stick** output for all gamepad games or **Raw 1:1 Mouse** for PC FPS).
+     - **Genre Auto-Detection & Full Per-Game Profiles**: save custom layouts, opacity, scale, aim mode/sensitivity, and trackpad modes per Steam `AppID`, with instant auto-hide when any BT/USB gamepad connects.
+     - **Online Community Layouts Hub (Steam Input style)**: browse and 1-tap download configs grouped by game with **author Steam nickname**, plus 1-tap publishing and `ARMADA1:...` share codes.
+   - **Power & Thermals (`Nabu Power` + `nabu-bypass` CLI)**: PM8150B SMB5 **Hardware Bypass Charging** (powers the tablet directly from USB-C without charging the battery, 21% safety floor), **Auto-Bypass in Games**, **55–100% Charge Limit** (plus native SteamOS `BatteryChargeLimit1` fix via `sm8150.toml`), and **live manual GPU (`65–92°C`) & CPU (`65–95°C`) hardware thermal limits** with 1-tap presets (*Cool / Balanced / Stock / Max*) and live telemetry tiles.
+   - **Full MangoHud Performance Overlay (`libnabu-mango-shim.so` + `nabu-hud-batt` + `/etc/MangoHud/presets.conf`)**: exposes real-time Adreno 640 frequency (`257–692 MHz`), GPU/CPU load & Prime core temp (`cpu7_bottom_thermal`), battery `%` / `W` / time remaining, and **battery temperature (°C) + live wattage (`USB W` / `BYPASS` / discharge `W`)** across Steam QAM levels `1–4` with all dead desktop `0°C`/`0 RPM`/`0 mV` rows removed.
+4. **Hardware, Controller & Networking Bug Fixes**:
+   - **PMIC RTC (`/dev/rtc0`) & `qcom-fg` Fuel Gauge (`0005`)**: fixed upstream Linux 7.4 `qcom-spmi-sdam` size cap (`128` → `231` bytes), restoring `/dev/rtc0` and `qcom-fg` learned capacity/cycle persistence.
+   - **Qualcomm Iris Hardware Video Decode (V4L2 / VA-API)**: `/dev/video-dec0` & `/dev/video-enc0` udev symlinks (`60-media.rules`) + `LIBVA_DRIVER_NAME=msm`.
+   - **DirectInput / Steam Input Fix in Proton (`98-nabu-hide-touchpad-joystick.rules` + `PROTON_DISABLE_HIDRAW`)**: hides the phantom Xiaomi keyboard-cover touchpad joystick (`3206:3ffc`) and stops Wine `winebus.sys` from bypassing Steam Input via `hidraw` — fixing BT and touch controller input in games like *Dark Souls II* and legacy DirectInput titles.
+   - **Fixed Weak Wi-Fi (`+12 dBm` / `23 dBm` TX), PMTU & 2024 Bluetooth Firmware (`armada-nabu-wifi-bdf`)**: auto-extracts factory `bd_k82g.bin` → `board-2.bin` (`866.7 MBit/s`) and 2024 Bluetooth firmware (`BTFM.CHE.3.2.1-00244` + `crnv32.bin`) from tablet partitions; enables RFC 4821 `net.ipv4.tcp_mtu_probing=1` to prevent stalled Armada Store / Android app downloads on reduced-MTU networks.
    - **Fixed cgroups `fork()` Rejections Under Steam/Proton (`TasksMax=infinity`)**: lifted PID limits for `user-.slice` and `gamescope-session-plus@`.
-4. **Universal Multi-Boot with Any Android ROM (`rEFInd + DBKP`) & Interactive Partition Sizing**:
+5. **Universal Multi-Boot with Any Android ROM (`rEFInd + DBKP`) & Interactive Partition Sizing**:
    - **Compatible with ANY Android ROM for `nabu`**: MIUI 12.5 / 13 / 14, HyperOS 1 / 2 / 3, LineageOS, crDroid, PixelOS, Evolution X, ArrowOS, Paranoid Android (stock & custom kernels). Auto-detects the active A/B slot (`_a` / `_b`), preserves `vendor_boot` and `userdata`, and works both from rooted Android (Magisk/KernelSU/APatch) AND **without Android root** directly from TWRP / OrangeFox.
    - **Built-in interactive partition wizard (`--partition`)**: choose exact sizes in GB on 128 GB and 256 GB tablets for **Dual-Boot** (Android + Armada OS), **Triple-Boot** (Android + Windows + Armada OS, preserving `EFI/Microsoft`), or **Single-Boot** (100% disk for Armada OS).
    - Touch-friendly landscape **rEFInd** boot menu (`Armada OS` / `Android` / optional `Windows`), automatic `linux` filesystem expansion (`x-systemd.growfs`), Android-sparse rootfs image for cross-platform `fastboot`, and USB-C Ethernet + SSH (`armada@fe80::50:f2ff:fe00:2`).
@@ -38,9 +49,9 @@ A port of **[Armada OS](https://github.com/armada-os/armada)** (SteamOS-like ARM
    - **Debloat & Kryo 485 (`-mcpu=cortex-a76`) build**: stripped heavy runtime tracing/debug overhead (`FTRACE`, `FUNCTION_TRACER`, `IRQSOFF_TRACER`, `SCHED_TRACER`, `STACK_TRACER`, `SLUB_DEBUG`, `DYNAMIC_DEBUG`, `ATH10K_DEBUG`, `PM_DEBUG`, `audit=0`) and absent hardware (`WWAN`, `MHI`, `RC_CORE`, `MTD`, `DVB`). Enabled `ARM64_LSE_ATOMICS` and **TCP BBR + `FQ` / `FQ-CoDel`**.
    - **Adreno 640 `692 MHz` OC + `+35%` LPDDR4X Bandwidth (`8.37 GB/s`) + AdrenoBoost (`0002`, `0003`, `0004`)**:
      - Rock-solid **`692 MHz`** (`RPMH_REGULATOR_LEVEL_TURBO`, 0 GPU hangchecks) + `8.37 GB/s` peak GPU DDR interconnect bandwidth (`2092 MHz`).
-     - Responsive `AdrenoBoost` devfreq (`polling_ms = 15 ms`, `upthreshold = 35%`, `downdifferential = 15%`, `50 ms` idle hold instead of `1 ms`) and `90°C` GPU passive thermal trip (critical `110°C` untouched).
+     - Responsive `AdrenoBoost` devfreq (`polling_ms = 15 ms`, `upthreshold = 35%`, `downdifferential = 15%`, `50 ms` idle hold instead of `1 ms`) and tunable GPU passive thermal trip **`87°C` / hot `90°C`** (critical `110°C` untouched; adjustable live via **Nabu Power** for GPU `65–92°C` and CPU `65–95°C`).
    - **Updated Adreno 640 SQE Microcode `0x016ee207`**: removed stale uncompressed `a630_sqe.fw` (`0x016ee190`) that shadowed `qcom-firmware`'s newer `a630_sqe.fw.xz` (`0x016ee207`) + `a640_gmu.bin.xz` (`GMU v2.0.261`).
-   - **Up to 33W Fast Charging**: **LN8000 2:1** charge pump + **USB-PD 9V/3A & PPS 5–12V/3A** dynamically steered by **`armada-nabu-ppsd`** (`2 × Vbat + 0.35 V` with thermal & CV tapering), plus patch **`0001`** (PMIC FCC raised from `1.95 A` → **`3.0 A`**, USB-PD APSD fallback cut from `15 s` → **`3 s`**).
+   - **Up to 33W Fast Charging + Hardware Bypass**: **LN8000 2:1** charge pump + **USB-PD 9V/3A & PPS 5–12V/3A** dynamically steered by **`armada-nabu-ppsd`** (`2 × Vbat + 0.35 V`, thermal & CV tapering, tested across Xiaomi 90W, OnePlus 100W USB-A, and USB-C PD powerbanks), patch **`0001`** (`3.0 A` PMIC FCC, `2.5 s` USB-PD APSD fallback), plus **Hardware Bypass Charging** via **Nabu Power** / `nabu-bypass`.
 2. **Fixed 5.4× Adreno 640 GPU Slowdown in Proton 11 ARM64 / Turnip**:
    - Disabled Steam Frame (Adreno 750) default **`tu_override_uncached_as_cache_coherent=false`** in `/etc/armada/game-tweaks.json` & `/etc/environment.d/90-armada-nabu-turnip.conf`: on SM8150's non-coherent SMMU it caused CPU cache-snoop storms and a **5.4× FPS drop** (`4.2 → 22.8 FPS` in *FlatOut Ultimate Carnage CE* at `1440×900` Ultra). Disabled incompatible VR layers (`VK_LAYER_VALVE_rpo`, `VK_LAYER_VALVE_fdm_injection`).
 3. **2.6×–4.2× Faster Rotated Gamescope Compositor (`libVkLayer_armada_nabu_gs_opt.so` + `90-armada-nabu.lua`)**:
@@ -88,11 +99,34 @@ See **[INSTALL_EN.md](INSTALL_EN.md)** for full instructions including interacti
 
 ---
 
+## Upgrading an Existing Armada OS Install (In-Place, Keeps All Games & Data)
+
+Already running an older Armada OS build on your Xiaomi Pad 5? **No reinstall needed** — the in-place updater upgrades the Linux 7.4 kernel, regenerates the UKI (with automatic backup), syncs both Decky plugins (*Armada Touch Controls* & *Nabu Power*), installs the MangoHud overlay bridge, dual-sensor adaptive brightness, and all configs in one command (run in Konsole or over SSH):
+
+```bash
+# Online upgrade from GitHub (works even on older builds without armada-nabu-update):
+curl -fsSL https://raw.githubusercontent.com/Tsifrokayf/armada-nabu/main/scripts/update-armada-nabu.sh | sudo bash
+
+# On newer builds with the built-in command:
+sudo armada-nabu-update
+
+# Offline upgrade (after downloading armada-nabu-update.tar.gz from GitHub Releases):
+sudo armada-nabu-update /path/to/armada-nabu-update.tar.gz
+
+# Check installed vs latest GitHub Release without making changes:
+armada-nabu-update --check
+```
+
+---
+
 ## Building from Source
 
 ```bash
 # Build rootfs + UKI + rEFInd/DBKP with streaming <=1900 MiB zstd release parts:
 OUTPUT_FORMAT=zst-parts ./scripts/build-rootfs-local.sh ./output
+
+# Build the in-place OTA updater bundle (armada-nabu-update.tar.gz + .sha256):
+./scripts/build-update-bundle.sh ./output
 
 # Or build a single Android-sparse armada-nabu-rootfs.img:
 ./scripts/build-rootfs-local.sh ./output

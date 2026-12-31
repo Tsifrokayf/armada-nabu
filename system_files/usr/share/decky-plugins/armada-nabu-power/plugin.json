@@ -1,0 +1,10 @@
+{
+  "name": "Nabu Power",
+  "author": "Armada-Nabu",
+  "flags": ["root"],
+  "api_version": 1,
+  "publish": {
+    "tags": ["power", "battery", "bypass", "charging", "thermals", "nabu"],
+    "description": "Hardware SMB5 bypass charging, auto-bypass in games, battery charge limit, and live SoC/battery telemetry for Xiaomi Pad 5 (nabu)."
+  }
+}

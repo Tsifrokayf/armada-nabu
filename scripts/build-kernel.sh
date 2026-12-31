@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Build improved Linux 7.4 mainline kernel for Xiaomi Pad 5 (nabu) + Armada OS
 # Based on Kumar-Jy/linux (nabu/7.4.y) with:
-#  - 3.0 A PMIC SMB5 fast-charge FCC + fast 3s PD APSD fallback (alongside 33W LN8000 PD/PPS)
+#  - 3.0 A PMIC SMB5 fast-charge FCC + fast 5s PD APSD fallback (alongside 33W LN8000 PD/PPS)
 #  - Armada OS config overlay: sched_ext, FEX/Proton userfaultfd, seccomp, binfmt_misc,
 #    full Steam/PlayStation/Xbox/Nintendo gamepad HIDs, ZRAM ZSTD, exFAT/NTFS3, USB gadget
 

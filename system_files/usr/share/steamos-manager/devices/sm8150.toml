@@ -1,0 +1,26 @@
+# SM8150 tablets/handhelds (Xiaomi Pad 5 / nabu).
+# Matches both DBKP/UEFI SMBIOS DMI (sys_vendor=Xiaomi, product_name="Pad 5")
+# and DeviceTree (/proc/device-tree/compatible = "xiaomi,nabu").
+
+[[device]]
+dmi.sys_vendor   = "Xiaomi"
+dmi.board_name   = "K82"
+dmi.product_name = "Pad 5"
+device           = "xiaomi_nabu"
+variant          = "Pad5"
+friendly_name    = "Xiaomi Pad 5"
+
+[[device]]
+dt.compatible = "xiaomi,nabu"
+device        = "xiaomi_nabu"
+variant       = "Pad5"
+friendly_name = "Xiaomi Pad 5"
+
+# armada-powerd owns the governor and serves CpuScaling1 over remotes.d.
+[cpu_scaling]
+driver = "none"
+
+# qcom-battery (pm8150b-bms) exposes charge_control_end_threshold.
+[battery_charge_limit]
+suggested_minimum_limit = 55
+method = "power_supply"

@@ -1,0 +1,10 @@
+{
+  "name": "Armada Touch Controls",
+  "author": "Armada-Nabu",
+  "flags": ["root"],
+  "api_version": 1,
+  "publish": {
+    "tags": ["touch", "gamepad", "overlay", "tablet", "armada"],
+    "description": "Low-latency on-screen multi-touch gamepad overlay for Gamescope/SteamOS tablets with automatic physical-gamepad hiding and per-game visibility toggles."
+  }
+}

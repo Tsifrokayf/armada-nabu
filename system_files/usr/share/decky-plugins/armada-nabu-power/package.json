@@ -1,0 +1,6 @@
+{
+  "name": "armada-nabu-power",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Hardware bypass charging, thermal limits & charge limit Decky plugin for Xiaomi Pad 5 (nabu)"
+}

@@ -3,3 +3,7 @@
 # + true-sRGB fast-path Vulkan layer) to cut compositor GPU overhead by 4x-12x
 # while preserving exact sRGB gamma and contrast.
 export GAMESCOPE_BIN=/usr/libexec/armada/gamescope-nabu
+
+# Unlock Steam Game Mode's native Adaptive Brightness toggle (Settings -> Display),
+# backed by the kernel nabu-virtual-als IIO device + nabu-als-bridge (SLPI lux).
+export STEAM_ENABLE_DYNAMIC_BACKLIGHT=1

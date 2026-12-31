@@ -1,0 +1,21 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/ShadowBlip/InputPlumber/main/rootfs/usr/share/inputplumber/schema/composite_device_v1.json
+version: 1
+kind: CompositeDevice
+name: Ignore Armada Touch Controls
+single_source: true
+matches: []
+
+# Prevent InputPlumber from intercepting our virtual on-screen Xbox 360 gamepad
+# (045e:028e matches 60-xbox_360_gamepad.yaml otherwise, creating a duplicate
+# composite controller that steals Player 1 and causes connect/disconnect loops).
+source_devices:
+  - group: gamepad
+    ignore: true
+    evdev:
+      name: "Armada Touch Controller"
+      handler: event*
+  - group: touchscreen
+    ignore: true
+    evdev:
+      name: "ArmadaTouchPassthrough"
+      handler: event*

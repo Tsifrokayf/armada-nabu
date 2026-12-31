@@ -64,12 +64,30 @@ RUN set -eux; \
         /usr/libexec/armada/armada-nabu-wifi-bdf \
         /usr/libexec/armada/armada-usbgadget \
         /usr/libexec/armada/gamescope-nabu \
+        /usr/libexec/armada/nabu-als-bridge \
+        /usr/libexec/armada/nabu-hud-batt \
         /usr/libexec/armada/nabu-touch-matrix \
+        /usr/share/decky-plugins/armada-touch-controls/bin/armada-touch-overlay \
         /usr/lib64/libVkLayer_armada_nabu_gs_opt.so \
+        /usr/lib64/libnabu-mango-shim.so \
         /usr/libexec/nabu/nabu-uki-regenerate \
+        /usr/local/bin/mangoapp \
         /usr/bin/armada-nabu-charge-status \
         /usr/bin/armada-nabu-perf-status \
+        /usr/bin/armada-nabu-update \
+        /usr/bin/nabu-bypass \
         /usr/bin/steam-now; \
+    chown -R root:root \
+        /usr/share/decky-plugins/armada-touch-controls \
+        /usr/share/decky-plugins/armada-nabu-power \
+        /usr/libexec/armada/nabu-als-bridge \
+        /usr/libexec/armada/nabu-hud-batt \
+        /usr/libexec/armada/armada-nabu-ppsd \
+        /usr/lib64/libnabu-mango-shim.so \
+        /usr/local/bin/mangoapp \
+        /etc/MangoHud \
+        /etc/systemd/system/hexagonrpcd-sdsp.service.d \
+        /etc/inputplumber/devices/05-armada-touch-ignore.yaml; \
     chmod 0440 /etc/sudoers.d/99-armada-nabu-touch; \
     setcap cap_sys_nice=eip /usr/bin/gamescope 2>/dev/null || true
 
@@ -140,6 +158,7 @@ if [[ "$SYS_ID" == *"Xiaomi Pad 5"* || "$SYS_ID" == *"Pad 5"* ]]; then
   FAKE_OUTPUT_MM=236x148
 
   export STEAM_DISPLAY_REFRESH_LIMITS=60,120
+  export STEAM_ENABLE_DYNAMIC_BACKLIGHT=1
 fi
 """
         dq.write_text(dtxt, encoding="utf-8")
@@ -152,6 +171,7 @@ RUN set -eux; \
     systemctl enable \
         nabu-dsp-boot.service \
         nabu-tablet-mode.service \
+        nabu-als-bridge.service \
         armada-nabu-ppsd.service \
         armada-nabu-isolator.service \
         armada-nabu-wifi-bdf.service \

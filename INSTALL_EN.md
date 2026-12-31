@@ -139,6 +139,9 @@ If you selected layout `[3] Single-Boot` in Step 1:
      - Refresh Rate: **`120 Hz`** (or `60 Hz` for longer battery life);
      - Scaling Filter: **`Linear`** (`2.68 ms/frame`) or **`Sharp` (AMD FSR 1.0)** — accelerated 2.7× (`5.59 ms/frame`) by our Vulkan layer with exact sRGB colors;
      - Armada Power Profile: **`Balanced`** (runs full unthrottled `1.79 / 2.42 / 2.96 GHz` with automatic gaming boost) or **`Performance`**.
+   - **Built-In Decky Plugins (open QAM `•••` → Decky plug icon):**
+     - **Touch Controls v4 (`Armada Touch Controls`)** — full-screen visual touch layout editor, **Steam Deck** preset (dual touchpads + L4/L5/R4/R5 paddles), **Hybrid FPS** (floating left stick + right-half touch-look), **FlatOut**, per-game saved profiles, online community layouts hub by game & author Steam nickname, auto-hide on BT/USB gamepad.
+     - **Power & Thermals (`Nabu Power`)** — Hardware Bypass Charging, Auto-Bypass in Games, `55–100%` charge limit, and live manual GPU/CPU thermal limits.
    - **Gamepad Shortcuts:** `Guide / Home` — Steam Menu; `Guide + A` — Quick Access Menu (QAM); `Guide + X` — On-screen keyboard.
    - **Desktop Mode (KDE Plasma):** *Power → Switch to Desktop* (full 4-way auto-rotation and stylus work automatically).
 4. **USB-C SSH Access & Diagnostics:**
@@ -147,14 +150,30 @@ If you selected layout `[3] Single-Boot` in Step 1:
    ssh armada@fe80::50:f2ff:fe00:2%en10
    ```
    - Default credentials: **`armada`** / **`armada`** *(change with `passwd`)*.
+   - In-place OS & kernel upgrade: `sudo armada-nabu-update`
+   - Bypass charging & thermal limit CLI: `nabu-bypass status` / `nabu-bypass on` / `nabu-bypass thermal 82 85`
    - Performance & isolation status: `armada-nabu-perf-status`
    - 33W PD/PPS charging telemetry: `armada-nabu-charge-status`
 
 ---
 
-## Step 4: Kernel Updates & Safe Rollback to Android
+## Step 4: In-Place Upgrades (No Reinstall) & Safe Rollback to Android
 
-### Kernel-Only Update (Preserves Steam Games & Settings)
+### Full In-Place Update (Kernel + Decky Plugins + MangoHud + Configs; Keeps All Games & `/home`)
+Already on an older Armada OS build? Open **Konsole** in Desktop Mode or connect via **SSH** and run:
+```bash
+# Online upgrade from GitHub (works on all previous Armada OS nabu installs):
+curl -fsSL https://raw.githubusercontent.com/Tsifrokayf/armada-nabu/main/scripts/update-armada-nabu.sh | sudo bash
+
+# Built-in command (included in current & future releases):
+sudo armada-nabu-update
+
+# Offline upgrade from a downloaded armada-nabu-update.tar.gz:
+sudo armada-nabu-update /path/to/armada-nabu-update.tar.gz
+```
+The updater verifies SHA-256, backs up your current `armada-nabu.efi` to `armada-nabu.efi.pre-update`, installs the new kernel & regenerates the UKI, syncs both Decky plugins while preserving user settings, and prompts you to reboot (`sudo reboot`).
+
+### Kernel-Only UKI Update from PC (Preserves Steam Games & Settings)
 - **macOS / Linux:** `./flash-dualboot.sh --update-kernel ./armada-nabu.efi`
 - **Windows:** `flash-dualboot.bat` → option **`[4]`**
 - *(Or from inside Armada OS: `sudo cp armada-nabu.efi /boot/efi/EFI/armada/armada-nabu.efi && sync && sudo reboot`)*
