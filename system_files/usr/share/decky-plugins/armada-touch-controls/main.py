@@ -19,6 +19,7 @@ import os
 import re
 import signal
 import socket
+import ssl
 import subprocess
 import threading
 import time
@@ -161,6 +162,22 @@ def _settings_dir() -> Path:
 
 def _settings_path() -> Path:
     return _settings_dir() / "config.json"
+
+
+def _ssl_context() -> ssl.SSLContext:
+    """Decky Loader's PyInstaller Python lacks distro CA paths; load system CA bundle."""
+    for ca in (
+        "/etc/pki/tls/certs/ca-bundle.crt",
+        "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+        "/etc/ssl/certs/ca-certificates.crt",
+        "/etc/ssl/cert.pem",
+    ):
+        if os.path.isfile(ca):
+            try:
+                return ssl.create_default_context(cafile=ca)
+            except Exception:
+                pass
+    return ssl.create_default_context()
 
 
 def _detect_system_ru() -> bool:
@@ -910,7 +927,7 @@ class OverlayManager:
                 "Accept": "application/vnd.github+json, application/json",
             },
         )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=timeout, context=_ssl_context()) as resp:
             return json.loads(resp.read().decode("utf-8", errors="ignore"))
 
     def _parse_issue_layout(self, issue: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -1173,7 +1190,7 @@ class OverlayManager:
                     headers={"Content-Type": "application/json", "User-Agent": "Armada-Touch-Controls/4.0"},
                     method="POST",
                 )
-                with urllib.request.urlopen(req, timeout=10.0) as resp:
+                with urllib.request.urlopen(req, timeout=10.0, context=_ssl_context()) as resp:
                     res_data = json.loads(resp.read().decode("utf-8", errors="ignore"))
                 self._community_cache_ts = 0.0
                 return {
@@ -1206,7 +1223,7 @@ class OverlayManager:
                     },
                     method="POST",
                 )
-                with urllib.request.urlopen(req, timeout=10.0) as resp:
+                with urllib.request.urlopen(req, timeout=10.0, context=_ssl_context()) as resp:
                     res_data = json.loads(resp.read().decode("utf-8", errors="ignore"))
                 self._community_cache_ts = 0.0
                 return {
