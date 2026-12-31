@@ -1,4 +1,22 @@
 {
+  "games": {
+    "236430": {
+      "cores": "big",
+      "enabled": true,
+      "env": {
+        "DXVK_CONFIG": "d3d9.floatEmulation=False;d3d9.maxFrameLatency=1;dxvk.numCompilerThreads=3",
+        "GAMESCOPE_WSI_FORCE_BYPASS": "0",
+        "MANGOHUD": "0",
+        "MESA_VK_WSI_PRESENT_MODE": "mailbox",
+        "VELA_LAUNCH_DONE": "1",
+        "VELA_NPUSR": "0",
+        "WINE_LARGE_ADDRESS_AWARE": "1"
+      },
+      "fexProfile": "fast",
+      "name": "DARK SOULS™ II",
+      "steamCompatTool": "proton_11-arm64"
+    }
+  },
   "global": {
     "cores": "big",
     "env": {
@@ -16,8 +34,8 @@
     "nice": -10,
     "scheduler": "eevdf",
     "thunks": {
-      "Vulkan": true,
       "GL": true,
+      "Vulkan": true,
       "drm": true
     },
     "wineTopology": true

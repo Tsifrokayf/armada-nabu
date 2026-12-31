@@ -59,6 +59,7 @@ COPY system_files/ /
 
 RUN set -eux; \
     chmod 0755 \
+        /usr/libexec/armada/armada-game-opt \
         /usr/libexec/armada/armada-nabu-ppsd \
         /usr/libexec/armada/armada-nabu-isolator \
         /usr/libexec/armada/armada-nabu-wifi-bdf \
@@ -68,10 +69,12 @@ RUN set -eux; \
         /usr/libexec/armada/nabu-hud-batt \
         /usr/libexec/armada/nabu-touch-matrix \
         /usr/share/decky-plugins/armada-touch-controls/bin/armada-touch-overlay \
+        /usr/share/decky-plugins/armada-auto-opt/launch.sh \
         /usr/lib64/libVkLayer_armada_nabu_gs_opt.so \
         /usr/lib64/libnabu-mango-shim.so \
         /usr/libexec/nabu/nabu-uki-regenerate \
         /usr/local/bin/mangoapp \
+        /usr/bin/armada-game-opt \
         /usr/bin/armada-nabu-charge-status \
         /usr/bin/armada-nabu-perf-status \
         /usr/bin/armada-nabu-update \
@@ -80,6 +83,8 @@ RUN set -eux; \
     chown -R root:root \
         /usr/share/decky-plugins/armada-touch-controls \
         /usr/share/decky-plugins/armada-nabu-power \
+        /usr/share/decky-plugins/armada-auto-opt \
+        /usr/libexec/armada/armada-game-opt \
         /usr/libexec/armada/nabu-als-bridge \
         /usr/libexec/armada/nabu-hud-batt \
         /usr/libexec/armada/armada-nabu-ppsd \

@@ -1,0 +1,6 @@
+{
+  "name": "armada-auto-opt",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Hardware-aware universal game auto-optimizer Decky plugin & launch hook for Armada OS"
+}

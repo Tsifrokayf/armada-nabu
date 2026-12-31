@@ -172,9 +172,9 @@ if [ -f /etc/armada/game-tweaks.json ]; then
 fi
 
 # Clean old bundled plugin copies first so removed files don't linger
-rm -rf /usr/share/decky-plugins/armada-touch-controls /usr/share/decky-plugins/armada-nabu-power
+rm -rf /usr/share/decky-plugins/armada-touch-controls /usr/share/decky-plugins/armada-nabu-power /usr/share/decky-plugins/armada-auto-opt
 cp -r --no-preserve=ownership "${STAGE}/system_files/." /
-chown -R root:root /etc/sudoers.d/99-armada-nabu-touch /etc/MangoHud /usr/share/decky-plugins/armada-touch-controls /usr/share/decky-plugins/armada-nabu-power 2>/dev/null || true
+chown -R root:root /etc/sudoers.d/99-armada-nabu-touch /etc/MangoHud /usr/share/decky-plugins/armada-touch-controls /usr/share/decky-plugins/armada-nabu-power /usr/share/decky-plugins/armada-auto-opt /usr/libexec/armada/armada-game-opt 2>/dev/null || true
 chown root:root /etc /etc/sudoers.d /usr /usr/bin /usr/lib64 /usr/local /usr/local/bin 2>/dev/null || true
 chmod 0755 /etc/sudoers.d 2>/dev/null || true
 
@@ -268,6 +268,7 @@ PY
 
 # Permissions & capabilities
 for bin in \
+    /usr/libexec/armada/armada-game-opt \
     /usr/libexec/armada/armada-nabu-ppsd \
     /usr/libexec/armada/armada-nabu-isolator \
     /usr/libexec/armada/armada-nabu-wifi-bdf \
@@ -277,10 +278,12 @@ for bin in \
     /usr/libexec/armada/nabu-hud-batt \
     /usr/libexec/armada/nabu-touch-matrix \
     /usr/share/decky-plugins/armada-touch-controls/bin/armada-touch-overlay \
+    /usr/share/decky-plugins/armada-auto-opt/launch.sh \
     /usr/lib64/libVkLayer_armada_nabu_gs_opt.so \
     /usr/lib64/libnabu-mango-shim.so \
     /usr/libexec/nabu/nabu-uki-regenerate \
     /usr/local/bin/mangoapp \
+    /usr/bin/armada-game-opt \
     /usr/bin/armada-nabu-charge-status \
     /usr/bin/armada-nabu-perf-status \
     /usr/bin/armada-nabu-update \
@@ -292,16 +295,16 @@ done
 setcap cap_sys_nice=eip /usr/bin/gamescope 2>/dev/null || true
 ok "System files and permissions updated"
 
-# 6. Sync Decky plugins (Armada Touch Controls + Nabu Power) into user's homebrew/plugins
-info "[3/6] Syncing Decky plugins (Armada Touch Controls & Nabu Power)..."
+# 6. Sync Decky plugins (Armada Touch Controls + Nabu Power + Auto-Optimizer) into user's homebrew/plugins
+info "[3/6] Syncing Decky plugins (Armada Touch Controls, Nabu Power & Auto-Optimizer)..."
 if [ -x /usr/lib/decky-loader/armada-decky-sync ]; then
     /usr/lib/decky-loader/armada-decky-sync || true
 fi
-# Also ensure both plugins exist for any user with ~/homebrew/plugins (e.g. armada)
+# Also ensure bundled plugins exist for any user with ~/homebrew/plugins (e.g. armada)
 for hb in /var/home/armada/homebrew /home/armada/homebrew; do
     if [ -d "$hb" ]; then
         mkdir -p "${hb}/plugins"
-        for plug in armada-touch-controls armada-nabu-power; do
+        for plug in armada-touch-controls armada-nabu-power armada-auto-opt; do
             if [ -d "/usr/share/decky-plugins/${plug}" ]; then
                 rm -rf "${hb}/plugins/${plug}"
                 cp -a "/usr/share/decky-plugins/${plug}" "${hb}/plugins/${plug}"

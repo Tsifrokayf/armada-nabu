@@ -86,6 +86,7 @@ rm -rf /var/cache/dnf/* /var/cache/libdnf5/* 2>/dev/null || true
 echo "==> [3/7] Installing Xiaomi Pad 5 Armada device profile, PPS fast-charge daemon & system files"
 cp -a /repo/system_files/. /
 chmod 0755 \
+    /usr/libexec/armada/armada-game-opt \
     /usr/libexec/armada/armada-nabu-ppsd \
     /usr/libexec/armada/armada-nabu-isolator \
     /usr/libexec/armada/armada-nabu-wifi-bdf \
@@ -95,10 +96,12 @@ chmod 0755 \
     /usr/libexec/armada/nabu-hud-batt \
     /usr/libexec/armada/nabu-touch-matrix \
     /usr/share/decky-plugins/armada-touch-controls/bin/armada-touch-overlay \
+    /usr/share/decky-plugins/armada-auto-opt/launch.sh \
     /usr/lib64/libVkLayer_armada_nabu_gs_opt.so \
     /usr/lib64/libnabu-mango-shim.so \
     /usr/libexec/nabu/nabu-uki-regenerate \
     /usr/local/bin/mangoapp \
+    /usr/bin/armada-game-opt \
     /usr/bin/armada-nabu-charge-status \
     /usr/bin/armada-nabu-perf-status \
     /usr/bin/armada-nabu-update \
@@ -107,6 +110,8 @@ chmod 0755 \
 chown -R root:root \
     /usr/share/decky-plugins/armada-touch-controls \
     /usr/share/decky-plugins/armada-nabu-power \
+    /usr/share/decky-plugins/armada-auto-opt \
+    /usr/libexec/armada/armada-game-opt \
     /usr/libexec/armada/nabu-als-bridge \
     /usr/libexec/armada/nabu-hud-batt \
     /usr/libexec/armada/armada-nabu-ppsd \
@@ -250,6 +255,11 @@ test -x /usr/share/decky-plugins/armada-touch-controls/bin/armada-touch-overlay
 test -f /usr/share/decky-plugins/armada-touch-controls/dist/index.js
 test -f /usr/share/decky-plugins/armada-nabu-power/main.py
 test -f /usr/share/decky-plugins/armada-nabu-power/dist/index.js
+test -x /usr/libexec/armada/armada-game-opt
+test -x /usr/bin/armada-game-opt
+test -x /usr/share/decky-plugins/armada-auto-opt/launch.sh
+test -f /usr/share/decky-plugins/armada-auto-opt/main.py
+test -f /usr/share/decky-plugins/armada-auto-opt/dist/index.js
 test -x /usr/bin/nabu-bypass
 test -x /usr/bin/armada-nabu-update
 test -x /usr/lib64/libnabu-mango-shim.so
@@ -335,7 +345,7 @@ if [ -x /usr/lib/decky-loader/armada-decky-sync ]; then
     /usr/lib/decky-loader/armada-decky-sync || true
 fi
 mkdir -p /var/home/armada/homebrew/plugins /var/home/armada/homebrew/settings /var/home/armada/homebrew/services
-for plug in armada-touch-controls armada-nabu-power; do
+for plug in armada-touch-controls armada-nabu-power armada-auto-opt; do
     rm -rf "/var/home/armada/homebrew/plugins/${plug}"
     cp -a "/usr/share/decky-plugins/${plug}" "/var/home/armada/homebrew/plugins/${plug}"
 done

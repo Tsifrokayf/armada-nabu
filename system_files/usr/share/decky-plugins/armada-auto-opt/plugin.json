@@ -1,0 +1,15 @@
+{
+  "name": "Armada Auto-Optimizer",
+  "author": "Armada-Nabu",
+  "flags": ["root"],
+  "api_version": 1,
+  "armada": {
+    "launch": {
+      "wrapper": "launch.sh"
+    }
+  },
+  "publish": {
+    "tags": ["performance", "optimizer", "proton", "dxvk", "fex", "gamescope", "nabu"],
+    "description": "Hardware-aware automatic game optimizer for Armada OS (ARM64/Adreno): picks optimal Proton, DXVK/VKD3D, FEX profile, resolution, and blocks conflicting GPU-draining layers automatically on launch."
+  }
+}
