@@ -86,7 +86,7 @@ CURATED_APPS: Dict[str, Dict[str, Any]] = {
         "fps_cap": 60,
         "fex_profile": "fast",
         "prefer_proton": "proton_11-arm64",
-        "dxvk_cfg": "d3d9.floatEmulation=False;d3d9.maxFrameLatency=1;dxvk.numCompilerThreads=3",
+        "dxvk_cfg": "d3d9.floatEmulation=Strict;d3d9.maxFrameLatency=1;dxvk.numCompilerThreads=3",
         "present_mode": "mailbox",
         "res_perf": "1280x800",
         "res_bal": "1280x800",
@@ -116,7 +116,7 @@ CURATED_APPS: Dict[str, Dict[str, Any]] = {
         "fps_cap": 60,
         "fex_profile": "fast",
         "prefer_proton": "proton_11-arm64",
-        "dxvk_cfg": "d3d9.floatEmulation=False;d3d9.maxFrameLatency=1;dxvk.numCompilerThreads=3",
+        "dxvk_cfg": "d3d9.maxFrameLatency=1;dxvk.numCompilerThreads=3",
         "present_mode": "mailbox",
         "res_perf": "1280x800",
         "res_bal": "1600x1000",
@@ -826,11 +826,11 @@ def build_plan(analysis: Dict[str, Any], cfg: Dict[str, Any], mode_override: Opt
 
         if api in ("d3d8", "d3d9"):
             if mode == "compatible":
-                dxvk_cfg = f"d3d9.floatEmulation=True;d3d9.deferSurfaceCreation=True;dxvk.numCompilerThreads={c_threads}"
+                dxvk_cfg = f"d3d9.floatEmulation=Strict;d3d9.deferSurfaceCreation=True;dxvk.numCompilerThreads={c_threads}"
             else:
                 dxvk_cfg = curated.get(
                     "dxvk_cfg",
-                    f"d3d9.floatEmulation=False;d3d9.maxFrameLatency=1;dxvk.numCompilerThreads={c_threads}",
+                    f"d3d9.maxFrameLatency=1;dxvk.numCompilerThreads={c_threads}",
                 )
             env["DXVK_CONFIG"] = dxvk_cfg
             env["MESA_VK_WSI_PRESENT_MODE"] = curated.get("present_mode", "mailbox")

@@ -4,7 +4,7 @@
       "cores": "big",
       "enabled": true,
       "env": {
-        "DXVK_CONFIG": "d3d9.floatEmulation=False;d3d9.maxFrameLatency=1;dxvk.numCompilerThreads=3",
+        "DXVK_CONFIG": "d3d9.floatEmulation=Strict;d3d9.maxFrameLatency=1;dxvk.numCompilerThreads=3",
         "GAMESCOPE_WSI_FORCE_BYPASS": "0",
         "MANGOHUD": "0",
         "MESA_VK_WSI_PRESENT_MODE": "mailbox",

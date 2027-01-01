@@ -302,6 +302,7 @@ static bool load_graphics_libs(void) {
 #define OWNER_LATCH_RT    (-4) /* Preserves gas/fire seamlessly across Menu -> Gameplay auto-switch */
 #define OWNER_LATCH_LT    (-5) /* Preserves brake/aim seamlessly across Menu -> Gameplay auto-switch */
 #define OWNER_EDITOR_BAR  (-6) /* Editor HUD toolbar button press */
+#define OWNER_SWALLOW     (-7) /* Protective deadzone around sticks / quick-hide tap (no click leak) */
 
 typedef enum {
     CTRL_BUTTON = 0,
@@ -322,7 +323,8 @@ typedef enum {
     CTRL_TRACKPAD_L,     /* Steam Deck square left capacitive touchpad */
     CTRL_TRACKPAD_R,     /* Steam Deck square right capacitive touchpad */
     CTRL_AIM_ZONE,       /* Mobile-shooter full right-half touch-look region */
-    CTRL_MOUSE_BTN       /* Direct mouse button (BTN_LEFT / BTN_RIGHT / BTN_MIDDLE) */
+    CTRL_MOUSE_BTN,      /* Direct mouse button (BTN_LEFT / BTN_RIGHT / BTN_MIDDLE) */
+    CTRL_QUICK_HIDE      /* Instant 1-tap toggle to collapse/restore the on-screen gamepad */
 } ControlKind;
 
 typedef enum {
@@ -533,6 +535,8 @@ static ino_t g_sock_ino = 0;
 static double g_chord_until = 0.0;
 static int g_chord_mode = 0;
 static bool g_pending_mode_toggle = false;
+static bool g_quick_hidden = false;
+static bool g_pending_quick_hide_toggle = false;
 
 /* Universal Menu <-> Gameplay behavioral auto-switch state */
 static double g_rt_hold_start = 0.0;
@@ -1057,6 +1061,7 @@ static const char *kind_to_str(ControlKind k) {
         case CTRL_TRACKPAD_R:  return "trackpad_r";
         case CTRL_AIM_ZONE:    return "aim_zone";
         case CTRL_MOUSE_BTN:   return "mouse_btn";
+        case CTRL_QUICK_HIDE:  return "quick_hide";
         default:               return "button";
     }
 }
@@ -1080,6 +1085,7 @@ static ControlKind str_to_kind(const char *s) {
     if (strcmp(s, "trackpad_r") == 0)  return CTRL_TRACKPAD_R;
     if (strcmp(s, "aim_zone") == 0)    return CTRL_AIM_ZONE;
     if (strcmp(s, "mouse_btn") == 0)   return CTRL_MOUSE_BTN;
+    if (strcmp(s, "quick_hide") == 0)  return CTRL_QUICK_HIDE;
     return CTRL_BUTTON;
 }
 
@@ -1226,10 +1232,11 @@ static void add_top_bar(bool include_back_start) {
     double w_mode = show_mode_btn ? (g_in_menu_mode ? 1.48 * U : 1.24 * U) : 0.0;
     double w_steam = 1.14 * U;
     double w_qam = 0.88 * U;
+    double w_hide = 0.72 * U;
     double w_start = include_back_start ? 1.14 * U : 0.0;
 
-    int count = 2 + (include_back_start ? 2 : 0) + (show_mode_btn ? 1 : 0);
-    double total_w = w_back + w_mode + w_steam + w_qam + w_start + (count - 1) * pill_gap;
+    int count = 3 + (include_back_start ? 2 : 0) + (show_mode_btn ? 1 : 0);
+    double total_w = w_back + w_mode + w_steam + w_qam + w_hide + w_start + (count - 1) * pill_gap;
     double px = (W - total_w) * 0.5;
 
     if (include_back_start) {
@@ -1247,6 +1254,8 @@ static void add_top_bar(bool include_back_start) {
     px += w_steam + pill_gap;
     add_rect_px(CTRL_STEAM_QAM, "\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2", 0, px, pill_y, w_qam, pill_h, false, 0, 0, 0);
     px += w_qam + pill_gap;
+    add_rect_px(CTRL_QUICK_HIDE, "HIDE", 0, px, pill_y, w_hide, pill_h, false, 0, 0, 0);
+    px += w_hide + pill_gap;
     if (include_back_start) {
         add_rect_px(CTRL_PILL, "START", BTN_START, px, pill_y, w_start, pill_h, false, 0, 0, 0);
     }
@@ -1271,6 +1280,17 @@ static void rebuild_layout(void) {
 
     if (cur == LAYOUT_CUSTOM) {
         if (load_custom_layout_file(g_custom_layout_path)) {
+            bool has_qh = false;
+            for (int i = 0; i < g_nctrls; i++) {
+                if (g_ctrls[i].kind == CTRL_QUICK_HIDE) { has_qh = true; break; }
+            }
+            if (!has_qh) {
+                double U = (W < H ? W : H) / 10.0;
+                double pill_y = 0.14 * U;
+                double pill_h = 0.39 * U;
+                double w_hide = 0.72 * U;
+                add_rect_px(CTRL_QUICK_HIDE, "HIDE", 0, W * 0.5 + 1.28 * U, pill_y, w_hide, pill_h, false, 0, 0, 0);
+            }
             export_layout_file(g_current_layout_path);
             g_dirty = true;
             g_full_redraw = true;
@@ -1948,6 +1968,73 @@ static void draw_control(cairo_t *cr, const Control *c, double op) {
         draw_centered_text(cr, c->cx, c->cy, c->label, fsz, tr, tg, tb,
                            c->pressed ? 0.96 : op * 0.98);
 
+    } else if (c->kind == CTRL_QUICK_HIDE) {
+        double hw = c->rx * press_scale;
+        double hh = c->ry * press_scale;
+        bool hidden_ui = (g_quick_hidden && !g_cfg.edit_mode);
+        double local_op = hidden_ui ? 0.72 : (op * 0.84);
+        cairo_rounded_rect(cr, c->cx - hw, c->cy - hh, hw * 2.0, hh * 2.0, hh);
+        if (c->pressed) {
+            G.cairo_set_source_rgba(cr, 0.24, 0.76, 0.98, local_op * 0.92);
+        } else if (hidden_ui) {
+            G.cairo_set_source_rgba(cr, 0.06, 0.10, 0.15, local_op * 0.82);
+        } else {
+            G.cairo_set_source_rgba(cr, 0.09, 0.11, 0.14, local_op * 0.74);
+        }
+        G.cairo_fill_preserve(cr);
+        G.cairo_set_line_width(cr, (c->pressed || hidden_ui) ? 2.4 : 2.0);
+        if (hidden_ui && !c->pressed)
+            G.cairo_set_source_rgba(cr, 0.28, 0.80, 1.0, 0.88);
+        else
+            G.cairo_set_source_rgba(cr, 0.92, 0.95, 0.98, local_op * (c->pressed ? 0.96 : 0.68));
+        G.cairo_stroke(cr);
+
+        /* Crisp vector eye / crossed-eye icon (zero font-glyph dependency) */
+        double ew = hh * 0.78;
+        double eh = hh * 0.44;
+        double r_eye = (ew * ew + eh * eh) / (2.0 * eh);
+        double dy_c = r_eye - eh;
+        double ang = asin(ew / r_eye);
+        double ir = c->pressed ? 0.06 : (hidden_ui ? 0.34 : 0.93);
+        double ig = c->pressed ? 0.08 : (hidden_ui ? 0.84 : 0.96);
+        double ib = c->pressed ? 0.12 : (hidden_ui ? 1.00 : 0.99);
+        double ia = c->pressed ? 0.96 : (hidden_ui ? 0.96 : local_op * 0.96);
+
+        G.cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+        G.cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+        G.cairo_set_line_width(cr, 2.3);
+        G.cairo_set_source_rgba(cr, ir, ig, ib, ia);
+        G.cairo_new_path(cr);
+        G.cairo_arc(cr, c->cx, c->cy + dy_c, r_eye, -M_PI * 0.5 - ang, -M_PI * 0.5 + ang);
+        G.cairo_stroke(cr);
+        G.cairo_new_path(cr);
+        G.cairo_arc(cr, c->cx, c->cy - dy_c, r_eye, M_PI * 0.5 - ang, M_PI * 0.5 + ang);
+        G.cairo_stroke(cr);
+
+        G.cairo_new_path(cr);
+        G.cairo_arc(cr, c->cx, c->cy, eh * 0.46, 0, 2.0 * M_PI);
+        if (hidden_ui)
+            G.cairo_fill(cr);
+        else
+            G.cairo_stroke(cr);
+
+        if (!hidden_ui) {
+            /* Diagonal slash = tap to hide gamepad */
+            G.cairo_set_line_width(cr, 4.4);
+            G.cairo_set_source_rgba(cr, 0.08, 0.10, 0.13, local_op * 0.85);
+            G.cairo_new_path(cr);
+            G.cairo_move_to(cr, c->cx - ew * 0.78, c->cy + eh * 0.95);
+            G.cairo_line_to(cr, c->cx + ew * 0.78, c->cy - eh * 0.95);
+            G.cairo_stroke(cr);
+
+            G.cairo_set_line_width(cr, 2.4);
+            G.cairo_set_source_rgba(cr, ir, ig, ib, ia);
+            G.cairo_new_path(cr);
+            G.cairo_move_to(cr, c->cx - ew * 0.78, c->cy + eh * 0.95);
+            G.cairo_line_to(cr, c->cx + ew * 0.78, c->cy - eh * 0.95);
+            G.cairo_stroke(cr);
+        }
+
     } else {
         double hw = c->rx * press_scale;
         double hh = c->ry * press_scale;
@@ -2164,6 +2251,10 @@ static void render_frame(void) {
             G.cairo_fill(cr);
         }
         for (int i = 0; i < g_nctrls; i++) {
+            if (!g_cfg.edit_mode && g_quick_hidden && g_ctrls[i].kind != CTRL_QUICK_HIDE) {
+                g_ctrls[i].dirty = false;
+                continue;
+            }
             draw_control(cr, &g_ctrls[i], op);
             g_ctrls[i].dirty = false;
         }
@@ -2228,6 +2319,8 @@ static void render_frame(void) {
             G.cairo_paint(cr);
             G.cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
             for (int j = 0; j < g_nctrls; j++) {
+                if (!g_cfg.edit_mode && g_quick_hidden && g_ctrls[j].kind != CTRL_QUICK_HIDE)
+                    continue;
                 double ox, oy, ow, oh;
                 control_dirty_bounds(&g_ctrls[j], &ox, &oy, &ow, &oh);
                 if (ox < bx + bw && ox + ow > bx && oy < by + bh && oy + oh > by) {
@@ -2535,9 +2628,50 @@ static void set_overlay_layer_atoms(bool show, bool preview) {
     }
 }
 
+static void swallow_active_touches_and_reset_pad(void) {
+    bool any_pass = false;
+    for (int i = 0; i < MAX_SLOTS; i++) {
+        if (g_slots[i].pass_down && g_uinput_ts >= 0) {
+            emit_ev(g_uinput_ts, EV_ABS, ABS_MT_SLOT, i);
+            emit_ev(g_uinput_ts, EV_ABS, ABS_MT_TRACKING_ID, -1);
+            any_pass = true;
+        }
+        g_slots[i].pass_down = false;
+        if (g_slots[i].active) {
+            /* Keep finger tracked as swallowed until physically lifted so toggle never clicks the game */
+            g_slots[i].owner_ctrl = OWNER_SWALLOW;
+        } else {
+            g_slots[i].owner_ctrl = OWNER_PASSTHROUGH;
+        }
+    }
+    if (any_pass && g_uinput_ts >= 0) {
+        emit_ev(g_uinput_ts, EV_KEY, BTN_TOUCH, 0);
+        emit_ev(g_uinput_ts, EV_SYN, SYN_REPORT, 0);
+    }
+    g_steer_axis = 0.0;
+    g_aim_rx = 0.0;
+    g_aim_ry = 0.0;
+    g_tap_click_until = 0.0;
+    g_tap_click_btn = 0;
+    sync_mouse_buttons(false, false, false);
+    for (int i = 0; i < g_nctrls; i++) {
+        if (g_ctrls[i].pressed) g_ctrls[i].dirty = true;
+        g_ctrls[i].pressed = false;
+        g_ctrls[i].dpad_x = 0;
+        g_ctrls[i].dpad_y = 0;
+        g_ctrls[i].stick_x = 0;
+        g_ctrls[i].stick_y = 0;
+        g_ctrls[i].active_origin = false;
+    }
+    reset_virtual_gamepad_state();
+}
+
 static void apply_visibility(void) {
     bool want_show = false, want_pad = false;
-    compute_visibility(&want_show, &want_pad);
+    const char *reason = compute_visibility(&want_show, &want_pad);
+    if (strcmp(reason, "no_game") == 0 || strcmp(reason, "disabled") == 0 || g_cfg.edit_mode) {
+        g_quick_hidden = false;
+    }
 
     if (want_pad) {
         create_virtual_gamepad();
@@ -2620,6 +2754,17 @@ static double compute_steer_paddle_axis(double sx) {
 }
 
 static int hit_test_control(double sx, double sy) {
+    if (!g_cfg.edit_mode && g_quick_hidden) {
+        /* Quick-hidden mode: ONLY the restore eye pill catches touches; whole screen passes straight through! */
+        for (int i = 0; i < g_nctrls; i++) {
+            Control *c = &g_ctrls[i];
+            if (c->kind != CTRL_QUICK_HIDE) continue;
+            if (fabs(sx - c->cx) <= c->rx * 1.32 && fabs(sy - c->cy) <= c->ry * 1.48)
+                return i;
+        }
+        return OWNER_PASSTHROUGH;
+    }
+
     if (!g_cfg.edit_mode && g_steer_l_idx >= 0 && g_steer_r_idx >= 0) {
         double U = (double)(g_scr_w < g_scr_h ? g_scr_w : g_scr_h) / 10.0;
         double pad = U * 0.30;
@@ -2671,6 +2816,22 @@ static int hit_test_control(double sx, double sy) {
     }
     if (best == OWNER_PASSTHROUGH && aim_fallback != OWNER_PASSTHROUGH)
         return aim_fallback;
+
+    /* Protective non-clickable guard halo around Left & Right sticks:
+     * swallows stray thumb/palm touches near either stick so they never leak mouse/right-click to the game. */
+    if (best == OWNER_PASSTHROUGH && !g_cfg.edit_mode) {
+        for (int i = 0; i < g_nctrls; i++) {
+            Control *c = &g_ctrls[i];
+            if (c->kind != CTRL_STICK_L && c->kind != CTRL_STICK_R) continue;
+            double dx = sx - c->cx;
+            double dy = sy - c->cy;
+            double guard_r = c->rx * 1.90;
+            if (hypot(dx, dy) <= guard_r ||
+                (fabs(dx) <= guard_r && dy >= -c->rx * 1.35 && dy <= c->rx * 2.20)) {
+                return OWNER_SWALLOW;
+            }
+        }
+    }
     return best;
 }
 
@@ -2895,6 +3056,8 @@ static void sync_controls_to_gamepad(void) {
             if (bit >= 0) btn_mask |= (1U << bit);
         } else if (c->kind == CTRL_MODE_TOGGLE && c->pressed && !prev_pressed[i]) {
             g_pending_mode_toggle = true;
+        } else if (c->kind == CTRL_QUICK_HIDE && c->pressed && !prev_pressed[i]) {
+            g_pending_quick_hide_toggle = true;
         }
     }
 
@@ -3153,6 +3316,7 @@ static void editor_cycle_bind(Control *c) {
         { CTRL_MOUSE_BTN,   "RMB",   BTN_RIGHT,  true,  0.36, 0.72, 0.98 },
         { CTRL_STEAM_GUIDE, "STEAM", BTN_MODE,   false, 0, 0, 0 },
         { CTRL_STEAM_QAM,   "\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2", 0, false, 0, 0, 0 },
+        { CTRL_QUICK_HIDE,  "HIDE",  0,          false, 0, 0, 0 },
     };
     const int n = (int)(sizeof(kBinds) / sizeof(kBinds[0]));
     int cur = -1;
@@ -3184,7 +3348,8 @@ static void editor_cycle_bind(Control *c) {
     } else if (c->kind == CTRL_PEDAL_GAS || c->kind == CTRL_PEDAL_BRAKE) {
         c->rx = 110.0; c->ry = 180.0;
     } else if (c->kind == CTRL_PILL || c->kind == CTRL_TRIGGER_L || c->kind == CTRL_TRIGGER_R ||
-               c->kind == CTRL_MOUSE_BTN || c->kind == CTRL_STEAM_GUIDE || c->kind == CTRL_STEAM_QAM) {
+               c->kind == CTRL_MOUSE_BTN || c->kind == CTRL_STEAM_GUIDE || c->kind == CTRL_STEAM_QAM ||
+               c->kind == CTRL_QUICK_HIDE) {
         if (c->rx < 70.0) c->rx = 100.0;
         if (c->ry < 38.0 || c->ry > 120.0) c->ry = 52.0;
     }
@@ -3509,6 +3674,14 @@ static void handle_touchscreen_events(void) {
                 } else if (g_mapped) {
                     sync_controls_to_gamepad();
                     sync_passthrough_touches();
+                    if (g_pending_quick_hide_toggle) {
+                        g_pending_quick_hide_toggle = false;
+                        g_quick_hidden = !g_quick_hidden;
+                        swallow_active_touches_and_reset_pad();
+                        g_dirty = true;
+                        g_full_redraw = true;
+                        render_frame();
+                    }
                     if (g_pending_mode_toggle) {
                         g_pending_mode_toggle = false;
                         g_in_menu_mode = !g_in_menu_mode;
@@ -3627,7 +3800,7 @@ static void send_status(int cfd) {
     char resp[1408];
     int len = snprintf(resp, sizeof(resp),
         "{\"visible\":%s,\"reason\":\"%s\",\"enabled\":%s,\"auto_hide_gamepad\":%s,"
-        "\"floating_stick\":%s,\"auto_menu_layout\":%s,\"in_menu_mode\":%s,"
+        "\"floating_stick\":%s,\"auto_menu_layout\":%s,\"in_menu_mode\":%s,\"quick_hidden\":%s,"
         "\"preview\":%s,\"edit_mode\":%s,\"edit_saved_seq\":%u,\"game_hidden\":%s,"
         "\"layout\":\"%s\",\"gameplay_layout\":\"%s\",\"opacity\":%.2f,\"scale\":%.2f,"
         "\"aim_mode\":\"%s\",\"aim_sensitivity\":%.2f,"
@@ -3641,6 +3814,7 @@ static void send_status(int cfd) {
         g_cfg.floating_stick ? "true" : "false",
         g_cfg.auto_menu_layout ? "true" : "false",
         g_in_menu_mode ? "true" : "false",
+        g_quick_hidden ? "true" : "false",
         g_cfg.preview_mode ? "true" : "false",
         g_cfg.edit_mode ? "true" : "false",
         g_edit_saved_seq,
@@ -3730,6 +3904,14 @@ static void handle_ipc_client(int cfd) {
         } else if (strcmp(k, "export_current") == 0) {
             if (atoi(v) != 0) export_layout_file(g_current_layout_path);
         } else if (strcmp(k, "game_hidden") == 0) g_cfg.game_hidden = (atoi(v) != 0);
+        else if (strcmp(k, "quick_hide") == 0) {
+            bool nq = (atoi(v) != 0);
+            if (nq != g_quick_hidden) {
+                g_quick_hidden = nq;
+                swallow_active_touches_and_reset_pad();
+                full_redraw = true;
+            }
+        }
         else if (strcmp(k, "has_game") == 0) g_cfg.decky_has_game = (atoi(v) != 0);
         else if (strcmp(k, "appid") == 0) {
             if (strcmp(g_cfg.active_appid, v) != 0) {
@@ -3772,6 +3954,7 @@ static void handle_ipc_client(int cfd) {
 
     if (appid_changed && !g_cfg.edit_mode) {
         g_manual_mode_override = false;
+        g_quick_hidden = false;
         /* When a game with a specialized gameplay layout launches, start in standard Menu gamepad */
         if (g_cfg.auto_menu_layout &&
             g_cfg.gameplay_layout != LAYOUT_FULL &&
