@@ -42,11 +42,11 @@ COMMUNITY_INDEX_URL = f"https://raw.githubusercontent.com/{GITHUB_REPO}/main/com
 COMMUNITY_ISSUES_API = f"https://api.github.com/repos/{GITHUB_REPO}/issues?labels=touch-layout&state=open&per_page=100"
 
 VALID_PRESETS = (
-    "auto", "steamdeck", "hybrid_fps", "flatout",
+    "auto", "steamdeck", "hybrid_fps", "kbd_fps", "kbd_rpg", "flatout",
     "racing", "full", "shooter", "compact",
 )
 CONCRETE_PRESETS = (
-    "steamdeck", "hybrid_fps", "flatout",
+    "steamdeck", "hybrid_fps", "kbd_fps", "kbd_rpg", "flatout",
     "racing", "full", "shooter", "compact",
 )
 VALID_AIM_MODES = ("stick", "mouse")
@@ -56,10 +56,17 @@ VALID_KINDS = {
     "trigger_l", "trigger_r", "pedal_gas", "pedal_brake", "steer_l", "steer_r",
     "steam_guide", "steam_qam", "mode_toggle", "quick_hide",
     "trackpad_l", "trackpad_r", "aim_zone", "mouse_btn",
+    "kbd_key", "wasd_pad",
 }
 VALID_BINDS = {
     "A", "B", "X", "Y", "LB", "RB", "VIEW", "MENU", "MODE",
     "L3", "R3", "MOUSE_L", "MOUSE_R", "MOUSE_M", "NONE",
+    "K_W", "K_A", "K_S", "K_D", "K_Q", "K_E", "K_R", "K_F", "K_G", "K_C",
+    "K_V", "K_X", "K_Z", "K_I", "K_M", "K_B", "K_T",
+    "K_SPACE", "K_SHIFT", "K_CTRL", "K_ALT", "K_TAB", "K_ESC", "K_ENTER", "K_BS",
+    "K_1", "K_2", "K_3", "K_4", "K_5", "K_6", "K_7", "K_8", "K_9", "K_0",
+    "K_F1", "K_F2", "K_F3", "K_F4", "K_F5", "K_F6", "K_F7", "K_F8", "K_F9", "K_F10", "K_F11", "K_F12",
+    "K_UP", "K_DOWN", "K_LEFT", "K_RIGHT",
 }
 
 # Curated Steam AppID -> layout preset mapping
@@ -279,7 +286,7 @@ def sanitize_controls(raw_controls: Any) -> List[Dict[str, Any]]:
             elif alpha > 1.0:
                 alpha = 1.0
             shape = int(item.get("shape", 0) or 0)
-            if shape not in (0, 1, 2):
+            if shape not in (0, 1, 2, 3, 4, 5):
                 shape = 0
             toggle = bool(item.get("toggle", False))
         except (TypeError, ValueError):

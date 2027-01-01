@@ -74,7 +74,7 @@ const STRINGS_RU = {
     gameLayoutAuto: (det) => `Авто (${det})`,
     noRunningGameDesc: "Запустите игру, чтобы сохранить настройки отдельно для неё",
     openEditorBtn: "Открыть редактор (стиль Steam Link)",
-    openEditorDesc: "Лоток элементов (перетаскивание на экран), ресайз за углы/щипком, RGBA-цвет, прозрачность и фиксация каждой кнопки",
+    openEditorDesc: "Лоток (Геймпад / Клавиатура / Шаблоны форм), свои названия кнопок (RU/EN), ресайз за углы/щипком, RGBA-цвет и прозрачность",
     closeEditorBtn: "Закрыть редактор",
     saveGameBtn: "Сохранить профиль игры",
     saveGameSaved: "Профиль игры сохранён ✓",
@@ -93,6 +93,8 @@ const STRINGS_RU = {
     layoutAuto: "Авто (по жанру игры)",
     layoutSteamDeck: "Steam Deck (2 тачпада + L4/R4)",
     layoutHybridFps: "Гибрид Шутер (стик + тач-обзор)",
+    layoutKbdFps: "ПК Клавиатура + Мышь (WASD)",
+    layoutKbdRpg: "Клавиатура RPG / Стратегия",
     layoutFlatout: "FlatOut / Гонки (педали + руль)",
     layoutRacing: "Гонки (стик + триггеры)",
     layoutFull: "Полный геймпад",
@@ -100,6 +102,8 @@ const STRINGS_RU = {
     layoutShooter: "Шутер (2 стика + триггеры)",
     shortSteamDeck: "Steam Deck",
     shortHybridFps: "Гибрид FPS",
+    shortKbdFps: "ПК WASD",
+    shortKbdRpg: "RPG Клав.",
     shortFlatout: "FlatOut",
     shortRacing: "Гонки",
     shortFull: "Полный",
@@ -190,7 +194,7 @@ const STRINGS_EN = {
     gameLayoutAuto: (det) => `Auto (${det})`,
     noRunningGameDesc: "Launch a game to save a dedicated per-game profile",
     openEditorBtn: "Open Layout Editor (Steam Link Style)",
-    openEditorDesc: "Drag-out control tray, corner/pinch resize, drag-to-trash, per-button RGBA color, opacity, shape & toggle latch",
+    openEditorDesc: "Tray (Gamepad / Keyboard / Shape Templates), custom button names (EN/RU), corner/pinch resize, RGBA color, opacity & toggle",
     closeEditorBtn: "Exit Editor",
     saveGameBtn: "Save Profile for This Game",
     saveGameSaved: "Game profile saved ✓",
@@ -209,6 +213,8 @@ const STRINGS_EN = {
     layoutAuto: "Auto (match game genre)",
     layoutSteamDeck: "Steam Deck (Dual Touchpads + Paddles)",
     layoutHybridFps: "Hybrid FPS (Left Stick + Right Touch Aim)",
+    layoutKbdFps: "PC Keyboard + Mouse (WASD)",
+    layoutKbdRpg: "Keyboard RPG / Strategy",
     layoutFlatout: "FlatOut / Racing (Pedals + Steer)",
     layoutRacing: "Racing (Stick + Triggers)",
     layoutFull: "Full gamepad",
@@ -216,6 +222,8 @@ const STRINGS_EN = {
     layoutShooter: "Shooter (Dual sticks + triggers)",
     shortSteamDeck: "Steam Deck",
     shortHybridFps: "Hybrid FPS",
+    shortKbdFps: "PC WASD",
+    shortKbdRpg: "RPG KBD",
     shortFlatout: "FlatOut",
     shortRacing: "Racing",
     shortFull: "Full",
@@ -295,6 +303,8 @@ function shortLayoutName(id, T) {
     switch (id) {
         case "steamdeck":  return t.shortSteamDeck;
         case "hybrid_fps": return t.shortHybridFps;
+        case "kbd_fps":    return t.shortKbdFps;
+        case "kbd_rpg":    return t.shortKbdRpg;
         case "flatout":    return t.shortFlatout;
         case "racing":     return t.shortRacing;
         case "compact":    return t.shortCompact;
@@ -426,17 +436,8 @@ function TouchControlsPanel() {
         const timer = window.setInterval(refresh, 1500);
         return () => {
             window.clearInterval(timer);
-            const g = getRunningGame();
-            callBackend(
-                "set_game_context",
-                g ? g.appid : "",
-                g ? g.name : "",
-                Boolean(g),
-                false,
-                g ? g.tags : [],
-                detectIsRu(),
-                getSteamNick()
-            ).catch(() => {});
+            /* Do NOT send qam_open=false on unmount: switching tabs/plugins inside QAM
+             * unmounts this panel while QAM is still open; the global watcher owns qam_open! */
         };
     }, [refresh]);
 
@@ -610,6 +611,8 @@ function TouchControlsPanel() {
         { data: "auto", label: T.layoutAuto },
         { data: "steamdeck", label: T.layoutSteamDeck },
         { data: "hybrid_fps", label: T.layoutHybridFps },
+        { data: "kbd_fps", label: T.layoutKbdFps },
+        { data: "kbd_rpg", label: T.layoutKbdRpg },
         { data: "flatout", label: T.layoutFlatout },
         { data: "full", label: T.layoutFull },
         { data: "racing", label: T.layoutRacing },
@@ -622,6 +625,8 @@ function TouchControlsPanel() {
         { data: "auto", label: T.gameLayoutAuto(shortLayoutName(st.detected_layout || "full", T)) },
         { data: "steamdeck", label: T.layoutSteamDeck },
         { data: "hybrid_fps", label: T.layoutHybridFps },
+        { data: "kbd_fps", label: T.layoutKbdFps },
+        { data: "kbd_rpg", label: T.layoutKbdRpg },
         { data: "flatout", label: T.layoutFlatout },
         { data: "full", label: T.layoutFull },
         { data: "racing", label: T.layoutRacing },
@@ -1517,7 +1522,7 @@ const index = definePlugin(() => {
     };
 
     syncRunningGame();
-    const watcher = window.setInterval(syncRunningGame, 250);
+    const watcher = window.setInterval(syncRunningGame, 150);
 
     return {
         name: manifest.name,

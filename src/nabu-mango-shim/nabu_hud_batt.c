@@ -36,8 +36,20 @@ static long long read_ll(const char *path, long long def) {
     return (end && end != buf) ? v : def;
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    int mode = 0; /* 0 = combined, 1 = --temp only, 2 = --pwr only */
+    if (argc >= 2) {
+        if (strcmp(argv[1], "--temp") == 0) mode = 1;
+        else if (strcmp(argv[1], "--pwr") == 0) mode = 2;
+    }
+
     long long temp_deci = read_ll("/sys/class/power_supply/qcom-battery/temp", 0);
+    double temp_c = (double)temp_deci / 10.0;
+    if (mode == 1) {
+        printf("%.1f°C\n", temp_c);
+        return 0;
+    }
+
     long long bat_p_uw = read_ll("/sys/class/power_supply/qcom-battery/power_now", 0);
     long long bat_i_ua = read_ll("/sys/class/power_supply/qcom-battery/current_now", 0);
     long long bat_v_uv = read_ll("/sys/class/power_supply/qcom-battery/voltage_now", 0);
@@ -49,8 +61,6 @@ int main(void) {
 
     char status[32] = {0};
     read_str("/sys/class/power_supply/qcom-battery/status", status, sizeof(status));
-
-    double temp_c = (double)temp_deci / 10.0;
 
     /* Linux power_supply convention on qcom_bms: >0 charging into battery, <0 discharging */
     double bat_w = (bat_p_uw != 0)
@@ -67,25 +77,28 @@ int main(void) {
         (end_thr < 100 && cap >= end_thr)
     );
 
+    char pwr[24];
     if (usb_on == 1) {
         if (is_bypass) {
-            if (bat_w < -0.35) {
-                printf("%.1f°C BYPASS -%.1fW\n", temp_c, fabs(bat_w));
-            } else {
-                printf("%.1f°C BYPASS\n", temp_c);
-            }
+            if (bat_w < -0.35) snprintf(pwr, sizeof(pwr), "BYP-%.1fW", fabs(bat_w));
+            else snprintf(pwr, sizeof(pwr), "BYPASS");
         } else if (usb_w > 0.1) {
-            printf("%.1f°C USB %.1fW\n", temp_c, usb_w);
+            snprintf(pwr, sizeof(pwr), "+%.1fW", usb_w);
         } else if (bat_w > 0.09) {
-            printf("%.1f°C +%.1fW\n", temp_c, bat_w);
+            snprintf(pwr, sizeof(pwr), "+%.1fW", bat_w);
         } else if (bat_w < -0.09) {
-            printf("%.1f°C -%.1fW\n", temp_c, fabs(bat_w));
+            snprintf(pwr, sizeof(pwr), "-%.1fW", fabs(bat_w));
         } else {
-            printf("%.1f°C USB\n", temp_c);
+            snprintf(pwr, sizeof(pwr), "USB");
         }
     } else {
-        double draw_w = fabs(bat_w);
-        printf("%.1f°C %.1fW\n", temp_c, draw_w);
+        snprintf(pwr, sizeof(pwr), "%.1fW", fabs(bat_w));
+    }
+
+    if (mode == 2) {
+        printf("%s\n", pwr);
+    } else {
+        printf("%.1f°C %s\n", temp_c, pwr);
     }
 
     return 0;

@@ -2033,6 +2033,10 @@ def apply_plan(
         prev_game["steamCompatTool"] = plan["compat_tool"]
     else:
         prev_game.pop("steamCompatTool", None)
+    if plan.get("steam_res_override") and "x" in str(plan.get("resolution", "")):
+        prev_game["steamResolution"] = str(plan["resolution"])
+    else:
+        prev_game.pop("steamResolution", None)
     prev_game["env"] = prev_env
     games_map[aid] = prev_game
 
@@ -2433,6 +2437,21 @@ def emit_launch_exports(appid: str) -> int:
     if plan["gs_filter"] is not None:
         try:
             _apply_gamescope_filter(int(plan["gs_filter"]))
+        except Exception:
+            pass
+
+    # Re-enforce saved in-game graphics effects right before launch so games that
+    # overwrite their config on exit (e.g. FlatOut UC options.cfg) always boot with user settings!
+    if str(appid) in (cfg.get("games") or {}):
+        try:
+            apply_ingame_effects(
+                str(appid),
+                resolution=plan["resolution"],
+                mode=plan["mode"],
+                manual_effects=plan["manual"].get("effects"),
+                install_dir=analysis["install_dir"],
+                game_name=analysis["name"],
+            )
         except Exception:
             pass
 

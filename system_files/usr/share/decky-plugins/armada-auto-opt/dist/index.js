@@ -145,6 +145,9 @@ const STRINGS_RU = {
     tSyncProton: "Автовыбор лучшего Proton",
     tSyncProtonDesc: "На Adreno 640 автоматически ставит Proton 11 (DXVK 2.7.1 быстрее Sarek в 2.5×)",
     appliedToast: (n) => `Оптимизировано (${n} действ.)`,
+    appliedRunningToast: (n) => `Применено (${n}) · перезапустите игру для эффектов/разрешения`,
+    btnRestartGame: "Перезапустить игру сейчас",
+    restartingToast: "Перезапуск игры...",
     allDoneToast: (n) => `Оптимизировано игр: ${n}`,
     restoredToast: "Настройки и конфиг восстановлены",
     unitMhz: "МГц",
@@ -237,6 +240,9 @@ const STRINGS_EN = {
     tSyncProton: "Auto-Select Best Proton",
     tSyncProtonDesc: "Picks Proton 11 (DXVK 2.7.1, 2.5x lower GPU load than Sarek) on Adreno 640 automatically",
     appliedToast: (n) => `Optimized (${n} action(s))`,
+    appliedRunningToast: (n) => `Applied (${n}) · restart game to apply effects & resolution`,
+    btnRestartGame: "Restart Game Now",
+    restartingToast: "Restarting game...",
     allDoneToast: (n) => `Optimized ${n} game(s)`,
     restoredToast: "Settings & original config restored",
     unitMhz: "MHz",
@@ -389,6 +395,7 @@ function AutoOptPanel() {
     const [showAdvanced, setShowAdvanced] = SP_REACT.useState(false);
     const [busy, setBusy] = SP_REACT.useState(false);
     const [notice, setNotice] = SP_REACT.useState("");
+    const [needsRestartAppid, setNeedsRestartAppid] = SP_REACT.useState("");
 
     const running = getRunningGame();
 
@@ -482,11 +489,33 @@ function AutoOptPanel() {
                 setState(st);
                 syncSelectionFromState(st, String(appid));
                 const acts = st.last_result?.actions?.length || 1;
-                flashNotice(T.appliedToast(acts));
+                const curRun = getRunningGame();
+                if (curRun && curRun.appid === String(appid)) {
+                    setNeedsRestartAppid(String(appid));
+                    flashNotice(T.appliedRunningToast(acts));
+                } else {
+                    flashNotice(T.appliedToast(acts));
+                }
             }
         } finally {
             setBusy(false);
         }
+    };
+
+    const onRestartRunningGame = (appid) => {
+        const aid = Number(appid);
+        if (!Number.isFinite(aid) || aid <= 0) return;
+        flashNotice(T.restartingToast);
+        setNeedsRestartAppid("");
+        try {
+            window.SteamClient?.Apps?.TerminateApp?.(aid, false);
+            window.setTimeout(() => {
+                try {
+                    DFL.Navigation?.CloseSideMenus?.();
+                    window.SteamClient?.Apps?.RunGame?.(String(aid), "", -1, 100);
+                } catch {}
+            }, 2400);
+        } catch {}
     };
 
     const onRestoreGame = async (appid) => {
@@ -963,7 +992,33 @@ function AutoOptPanel() {
                               },
                               T.btnRestore
                           )
-                      )
+                      ),
+                      running?.appid === activeItem.analysis.appid && needsRestartAppid === activeItem.analysis.appid
+                          ? h(
+                                DFL.DialogButton,
+                                {
+                                    disabled: busy,
+                                    onClick: () => onRestartRunningGame(activeItem.analysis.appid),
+                                    style: {
+                                        width: "100%",
+                                        minWidth: 0,
+                                        minHeight: "30px",
+                                        height: "auto",
+                                        lineHeight: "1.2",
+                                        marginTop: "6px",
+                                        padding: "6px 8px",
+                                        fontSize: "11px",
+                                        fontWeight: 700,
+                                        background: "rgba(251,191,36,0.22)",
+                                        border: "1px solid rgba(251,191,36,0.65)",
+                                        color: "#fde68a",
+                                        borderRadius: "7px",
+                                        boxSizing: "border-box",
+                                    },
+                                },
+                                T.btnRestartGame
+                            )
+                          : null
                   ),
 
                   /* Collapsible In-Game Graphics Effects (NVIDIA-Style Config Interaction Points) */
