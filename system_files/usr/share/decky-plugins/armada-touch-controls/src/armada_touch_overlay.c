@@ -1059,12 +1059,12 @@ static int add_rect_px(ControlKind kind, const char *label, int keycode,
 static const char *gameplay_pill_label(void) {
     if (g_in_menu_mode) {
         if (g_cfg.gameplay_layout == LAYOUT_FLATOUT || g_cfg.gameplay_layout == LAYOUT_RACING)
-            return g_cfg.lang_ru ? "\xE2\x96\xB6 \xD0\x93\xD0\x9E\xD0\x9D\xD0\x9A\xD0\x90" : "\xE2\x96\xB6 RACE";
+            return g_cfg.lang_ru ? "\xD0\x93\xD0\x9E\xD0\x9D\xD0\x9A\xD0\x90" : "RACE";
         if (g_cfg.gameplay_layout == LAYOUT_SHOOTER || g_cfg.gameplay_layout == LAYOUT_HYBRID_FPS)
-            return g_cfg.lang_ru ? "\xE2\x96\xB6 \xD0\xA8\xD0\xA3\xD0\xA2\xD0\x95\xD0\xA0" : "\xE2\x96\xB6 FPS";
+            return g_cfg.lang_ru ? "\xD0\xA8\xD0\xA3\xD0\xA2\xD0\x95\xD0\xA0" : "FPS";
         if (g_cfg.gameplay_layout == LAYOUT_STEAMDECK)
-            return "\xE2\x96\xB6 DECK";
-        return g_cfg.lang_ru ? "\xE2\x96\xB6 \xD0\x98\xD0\x93\xD0\xA0\xD0\x90" : "\xE2\x96\xB6 GAME";
+            return "DECK";
+        return g_cfg.lang_ru ? "\xD0\x98\xD0\x93\xD0\xA0\xD0\x90" : "GAME";
     }
     return g_cfg.lang_ru ? "\xD0\x9C\xD0\x95\xD0\x9D\xD0\xAE" : "MENU";
 }
@@ -2147,38 +2147,38 @@ typedef struct {
 } TrayDef;
 
 static const TrayDef kTrayItems[EDIT_TRAY_ITEMS] = {
-    /* Row 0: Triggers, Shoulders & System (9 items) */
-    { CTRL_TRIGGER_L,   "LT",    0,          108, 60,  true,  0.36, 0.72, 0.98, 0, 0 },
-    { CTRL_PILL,        "LB",    BTN_TL,     96,  48,  false, 0.0,  0.0,  0.0,  0, 1 },
-    { CTRL_PILL,        "VIEW",  BTN_SELECT, 86,  44,  false, 0.0,  0.0,  0.0,  0, 2 },
-    { CTRL_STEAM_GUIDE, "STEAM", BTN_MODE,   96,  44,  false, 0.0,  0.0,  0.0,  0, 3 },
-    { CTRL_STEAM_QAM,   "\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2", 0, 74, 44, false, 0, 0, 0, 0, 4 },
-    { CTRL_QUICK_HIDE,  "HIDE",  0,          62,  44,  true,  0.28, 0.80, 1.00, 0, 5 },
-    { CTRL_PILL,        "MENU",  BTN_START,  86,  44,  false, 0.0,  0.0,  0.0,  0, 6 },
-    { CTRL_PILL,        "RB",    BTN_TR,     96,  48,  false, 0.0,  0.0,  0.0,  0, 7 },
-    { CTRL_TRIGGER_R,   "RT",    0,          108, 60,  true,  0.97, 0.36, 0.36, 0, 8 },
+    /* Row 0: Triggers, Shoulders & System (9 items — base scale=1.0 radii, multiplied by g_cfg.scale on spawn) */
+    { CTRL_TRIGGER_L,   "LT",    0,          102, 54,  true,  0.36, 0.72, 0.98, 0, 0 },
+    { CTRL_PILL,        "LB",    BTN_TL,     92,  46,  false, 0.0,  0.0,  0.0,  0, 1 },
+    { CTRL_PILL,        "VIEW",  BTN_SELECT, 78,  38,  false, 0.0,  0.0,  0.0,  0, 2 },
+    { CTRL_STEAM_GUIDE, "STEAM", BTN_MODE,   88,  32,  false, 0.0,  0.0,  0.0,  0, 3 },
+    { CTRL_STEAM_QAM,   "\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2", 0, 68, 32, false, 0, 0, 0, 0, 4 },
+    { CTRL_QUICK_HIDE,  "HIDE",  0,          58,  32,  true,  0.28, 0.80, 1.00, 0, 5 },
+    { CTRL_PILL,        "MENU",  BTN_START,  78,  38,  false, 0.0,  0.0,  0.0,  0, 6 },
+    { CTRL_PILL,        "RB",    BTN_TR,     92,  46,  false, 0.0,  0.0,  0.0,  0, 7 },
+    { CTRL_TRIGGER_R,   "RT",    0,          102, 54,  true,  0.97, 0.36, 0.36, 0, 8 },
 
     /* Row 1: Sticks, D-Pad & Face Buttons (9 items) */
-    { CTRL_STICK_L,     "L",     0,          155, 155, false, 0.0,  0.0,  0.0,  1, 0 },
-    { CTRL_BUTTON,      "L3",    BTN_THUMBL, 56,  56,  false, 0.0,  0.0,  0.0,  1, 1 },
-    { CTRL_DPAD,        "DPAD",  0,          125, 125, false, 0.0,  0.0,  0.0,  1, 2 },
-    { CTRL_BUTTON,      "A",     BTN_SOUTH,  68,  68,  true,  0.20, 0.83, 0.60, 1, 3 },
-    { CTRL_BUTTON,      "B",     BTN_EAST,   68,  68,  true,  0.97, 0.44, 0.44, 1, 4 },
-    { CTRL_BUTTON,      "X",     BTN_WEST,   68,  68,  true,  0.38, 0.65, 0.98, 1, 5 },
-    { CTRL_BUTTON,      "Y",     BTN_NORTH,  68,  68,  true,  0.98, 0.75, 0.14, 1, 6 },
-    { CTRL_BUTTON,      "R3",    BTN_THUMBR, 56,  56,  false, 0.0,  0.0,  0.0,  1, 7 },
-    { CTRL_STICK_R,     "R",     0,          145, 145, false, 0.0,  0.0,  0.0,  1, 8 },
+    { CTRL_STICK_L,     "L",     0,          148, 148, false, 0.0,  0.0,  0.0,  1, 0 },
+    { CTRL_BUTTON,      "L3",    BTN_THUMBL, 52,  52,  false, 0.0,  0.0,  0.0,  1, 1 },
+    { CTRL_DPAD,        "DPAD",  0,          124, 124, false, 0.0,  0.0,  0.0,  1, 2 },
+    { CTRL_BUTTON,      "A",     BTN_SOUTH,  64,  64,  true,  0.20, 0.83, 0.60, 1, 3 },
+    { CTRL_BUTTON,      "B",     BTN_EAST,   64,  64,  true,  0.97, 0.44, 0.44, 1, 4 },
+    { CTRL_BUTTON,      "X",     BTN_WEST,   64,  64,  true,  0.38, 0.65, 0.98, 1, 5 },
+    { CTRL_BUTTON,      "Y",     BTN_NORTH,  64,  64,  true,  0.98, 0.75, 0.14, 1, 6 },
+    { CTRL_BUTTON,      "R3",    BTN_THUMBR, 52,  52,  false, 0.0,  0.0,  0.0,  1, 7 },
+    { CTRL_STICK_R,     "R",     0,          134, 134, false, 0.0,  0.0,  0.0,  1, 8 },
 
     /* Row 2: Steam Deck Touchpads, Aim Zone, Racing Pedals/Steer & Mouse (9 items) */
-    { CTRL_TRACKPAD_L,  "PAD L", 0,          140, 140, true,  0.36, 0.72, 0.96, 2, 0 },
-    { CTRL_TRACKPAD_R,  "PAD R", 0,          140, 140, true,  0.36, 0.72, 0.96, 2, 1 },
-    { CTRL_AIM_ZONE,    "AIM",   0,          520, 480, true,  0.24, 0.76, 0.98, 2, 2 },
-    { CTRL_PEDAL_GAS,   "GAS",   0,          110, 185, true,  0.36, 0.78, 0.50, 2, 3 },
-    { CTRL_PEDAL_BRAKE, "BRAKE", 0,          105, 150, true,  0.91, 0.27, 0.36, 2, 4 },
-    { CTRL_STEER_L,     "\xE2\x97\x80", 0,   145, 130, true,  0.48, 0.78, 0.90, 2, 5 },
-    { CTRL_STEER_R,     "\xE2\x96\xB6", 0,   145, 130, true,  0.48, 0.78, 0.90, 2, 6 },
-    { CTRL_MOUSE_BTN,   "LMB",   BTN_LEFT,   92,  50,  true,  0.97, 0.55, 0.20, 2, 7 },
-    { CTRL_MOUSE_BTN,   "RMB",   BTN_RIGHT,  92,  50,  true,  0.36, 0.72, 0.98, 2, 8 },
+    { CTRL_TRACKPAD_L,  "PAD L", 0,          134, 134, true,  0.36, 0.72, 0.96, 2, 0 },
+    { CTRL_TRACKPAD_R,  "PAD R", 0,          134, 134, true,  0.36, 0.72, 0.96, 2, 1 },
+    { CTRL_AIM_ZONE,    "AIM",   0,          320, 250, true,  0.24, 0.76, 0.98, 2, 2 },
+    { CTRL_PEDAL_GAS,   "GAS",   0,          100, 168, true,  0.36, 0.78, 0.50, 2, 3 },
+    { CTRL_PEDAL_BRAKE, "BRAKE", 0,          96,  140, true,  0.91, 0.27, 0.36, 2, 4 },
+    { CTRL_STEER_L,     "STEER L", 0,        135, 122, true,  0.48, 0.78, 0.90, 2, 5 },
+    { CTRL_STEER_R,     "STEER R", 0,        135, 122, true,  0.48, 0.78, 0.90, 2, 6 },
+    { CTRL_MOUSE_BTN,   "LMB",   BTN_LEFT,   84,  44,  true,  0.97, 0.55, 0.20, 2, 7 },
+    { CTRL_MOUSE_BTN,   "RMB",   BTN_RIGHT,  84,  44,  true,  0.36, 0.72, 0.98, 2, 8 },
 };
 
 static const double kEditSwatches[8][4] = {
@@ -3883,8 +3883,11 @@ static void editor_step_bind(Control *c, int delta) {
     c->keycode = td->keycode;
     c->has_accent = td->acc;
     c->accent_r = td->r; c->accent_g = td->g; c->accent_b = td->b;
-    c->rx = td->def_rx;
-    c->ry = td->def_ry;
+    double sc = g_cfg.scale;
+    if (sc < 0.75) sc = 0.75;
+    if (sc > 1.30) sc = 1.30;
+    c->rx = td->def_rx * sc;
+    c->ry = td->def_ry * sc;
 }
 
 static void editor_delete_selected(void) {
@@ -3898,8 +3901,13 @@ static void editor_delete_selected(void) {
 static int editor_spawn_tray_item(int idx, double cx, double cy) {
     if (idx < 0 || idx >= EDIT_TRAY_ITEMS || g_nctrls >= MAX_CONTROLS) return -1;
     const TrayDef *td = &kTrayItems[idx];
+    double sc = g_cfg.scale;
+    if (sc < 0.75) sc = 0.75;
+    if (sc > 1.30) sc = 1.30;
+    double rx = td->def_rx * sc;
+    double ry = td->def_ry * sc;
     return add_ctrl_px(td->kind, td->label, td->keycode, cx, cy,
-                       td->def_rx, td->def_ry, td->acc, td->r, td->g, td->b);
+                       rx, ry, td->acc, td->r, td->g, td->b);
 }
 
 static void editor_apply_slider(Control *c, int sl, const EditRect *r, double sx) {

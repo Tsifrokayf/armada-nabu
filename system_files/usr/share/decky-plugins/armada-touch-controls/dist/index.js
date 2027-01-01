@@ -485,6 +485,7 @@ function TouchControlsPanel() {
         if (st) setState(st);
         try {
             DFL.Navigation?.CloseSideMenus?.();
+            window.SteamUIStore?.WindowStore?.GamepadUIMainWindowInstance?.MenuStore?.CloseSideMenus?.();
         } catch {}
     };
 
