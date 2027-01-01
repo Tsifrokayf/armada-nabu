@@ -3,11 +3,13 @@ Armada Auto-Optimizer — Decky Loader Backend (root)
 
 Wraps /usr/libexec/armada/armada-game-opt to provide:
   - Hardware & installed Proton capability inspection
-  - Full library scan with PE/ELF engine/API detection & conflict analysis
-  - Per-game & global auto-optimizer settings (mode, resolution, conflict blockers)
-  - One-tap per-game or full-library optimization (game-tweaks.json, Steam CEF
-    CompatTool & LaunchOptions cleanup, Vela GPU-fallback removal, Gamescope
-    coalesced 32x4 Linear scaler, safe in-game config tuning with .orig.bak)
+  - Full library scan with PE/ELF engine/API detection, conflict analysis,
+    and NVIDIA-style in-game graphics config interaction-point discovery
+  - Background watcher that automatically detects & optimizes newly installed
+    Steam games (StateFlags == 4) every 20 seconds
+  - Per-game & global auto-optimizer settings (mode, resolution, full manual
+    overrides for Proton/FEX/DXVK/Gamescope/CPU/Turnip, individual in-game effects)
+  - One-tap per-game or full-library optimization & safe .orig.bak restoration
   - Live DRM GPU (game vs Gamescope) & Big/Prime CPU bottleneck telemetry
 """
 
@@ -15,6 +17,7 @@ import asyncio
 import importlib.machinery
 import importlib.util
 import sys
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -35,19 +38,61 @@ def _load_opt_module():
 class Plugin:
     _opt: Any
     _lock: asyncio.Lock
+    _watcher_task: Optional[asyncio.Task]
+    _recent_auto: List[Dict[str, Any]]
 
     async def _main(self):
         self._opt = _load_opt_module()
         self._lock = asyncio.Lock()
+        self._watcher_task = None
+        self._recent_auto = []
         # Warm up hardware cache once on startup so launch.sh stays <25ms
         try:
             await asyncio.to_thread(self._opt.probe_hardware, True)
         except Exception as exc:
             print(f"armada-auto-opt: hw probe warning: {exc}", flush=True)
-        print("armada-auto-opt: initialized", flush=True)
+        # Seed known library on first boot after upgrade & launch background watcher
+        try:
+            await asyncio.to_thread(self._opt.check_and_optimize_new_games, True)
+        except Exception as exc:
+            print(f"armada-auto-opt: watcher init warning: {exc}", flush=True)
+        self._watcher_task = asyncio.create_task(self._new_game_watcher())
+        print("armada-auto-opt: initialized (with new-game auto-optimizer watcher)", flush=True)
 
     async def _unload(self):
-        pass
+        if self._watcher_task is not None:
+            self._watcher_task.cancel()
+            try:
+                await self._watcher_task
+            except asyncio.CancelledError:
+                pass
+            self._watcher_task = None
+
+    async def _new_game_watcher(self):
+        while True:
+            try:
+                await asyncio.sleep(20)
+                async with self._lock:
+                    res = await asyncio.to_thread(self._opt.check_and_optimize_new_games, False)
+                opted = res.get("optimized") or []
+                if opted:
+                    now = int(time.time())
+                    for item in opted:
+                        self._recent_auto.insert(0, {
+                            "appid": item.get("appid", ""),
+                            "name": item.get("name", ""),
+                            "ts": now,
+                        })
+                        print(
+                            f"armada-auto-opt: auto-optimized new game {item.get('name')} ({item.get('appid')}): "
+                            f"{item.get('actions')}",
+                            flush=True,
+                        )
+                    self._recent_auto = self._recent_auto[:5]
+            except asyncio.CancelledError:
+                break
+            except Exception as exc:
+                print(f"armada-auto-opt: watcher error: {exc}", flush=True)
 
     def _build_full_state(self, force_scan: bool = False) -> Dict[str, Any]:
         cfg = self._opt.load_config()
@@ -58,17 +103,21 @@ class Plugin:
                 g["appid"], g["name"], g["install_dir"], g["size_gb"], force_scan=force_scan
             )
             plan = self._opt.build_plan(an, cfg)
+            ig = self._opt.discover_game_configs(g["appid"], g["install_dir"], g["name"])
             gcfg = cfg.get("games", {}).get(str(g["appid"]), {})
             games.append({
                 "analysis": an,
                 "plan": plan,
+                "ingame_config": ig,
                 "user_mode": gcfg.get("mode", cfg.get("default_mode", "auto")),
                 "user_resolution": gcfg.get("resolution", "auto"),
+                "manual": self._opt.sanitize_manual(gcfg.get("manual")),
             })
         return {
             "config": cfg,
             "hardware": hw,
             "games": games,
+            "recent_auto": list(self._recent_auto),
         }
 
     # --- RPC methods exposed to Decky frontend ---
@@ -86,9 +135,10 @@ class Plugin:
                 cfg = self._opt.load_config()
                 if isinstance(patch, dict):
                     for k in (
-                        "enabled", "auto_on_launch", "block_vela_without_npu",
-                        "block_aparejo_mangohud", "prefer_coalesced_linear",
-                        "sync_steam_compat",
+                        "enabled", "auto_on_launch", "auto_optimize_new_games",
+                        "block_vela_without_npu", "block_aparejo_mangohud",
+                        "prefer_coalesced_linear", "sync_steam_compat",
+                        "sync_steam_resolution",
                     ):
                         if k in patch:
                             cfg[k] = bool(patch[k])
@@ -104,6 +154,7 @@ class Plugin:
         mode: Optional[str] = None,
         resolution: Optional[str] = None,
         apply_ingame_cfg: bool = True,
+        manual: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         async with self._lock:
             def _do():
@@ -112,13 +163,15 @@ class Plugin:
                     mode_override=mode if mode in self._opt.VALID_MODES else None,
                     resolution_override=resolution if resolution else None,
                     apply_ingame_cfg=bool(apply_ingame_cfg),
+                    manual_override=manual if isinstance(manual, dict) else None,
                 )
                 state = self._build_full_state(False)
-                # Ensure freshly-applied cleaned conflict status is reflected immediately
                 for item in state["games"]:
                     if item["analysis"]["appid"] == str(appid):
                         item["analysis"] = res["analysis"]
                         item["plan"] = res["plan"]
+                        if "ingame_config" in res:
+                            item["ingame_config"] = res["ingame_config"]
                         break
                 state["last_result"] = {
                     "appid": str(appid),

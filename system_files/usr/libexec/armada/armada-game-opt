@@ -2,35 +2,34 @@
 """
 armada-game-opt — Hardware-Aware Universal Game Auto-Optimizer for Armada OS (ARM64)
 
-Automatically analyzes any installed Steam / Wine / FEX / native game:
+Automatically analyzes and optimizes any installed Steam / Wine / FEX / native game:
   1. Hardware probe: GPU model, Vulkan 1.3 features (storageBuffer8BitAccess,
-     graphicsPipelineLibrary, descriptorIndexing), Vela NPU presence, RAM size,
-     CPU big.LITTLE topology, native display resolution & aspect ratio.
+     graphicsPipelineLibrary), Vela NPU presence, RAM size, CPU big.LITTLE
+     topology, native display resolution & installed Proton runtimes.
   2. Binary & engine inspector: parses PE32 / PE32+ / ELF headers & imported DLLs,
-     detects graphics API (D3D8 / D3D9 / D3D10 / D3D11 / D3D12 / OpenGL / Vulkan),
-     engine family (FromSoftware, UE3/4/5, Unity, Source, RE Engine, Bugbear,
-     PS PC SDK, .NET CoreCLR, 2D/Indie, native ARM64) and workload class.
-  3. Conflict & bottleneck detector: catches real ARM64/Adreno FPS killers:
-       - Vela GPU-fallback (VELA_NPUSR=1 / sgsr3) on SoCs without Vela NPU
-       - Duplicate Aparejo libMangoHud.so layer when Gamescope mangoapp is active
-       - Gamescope double-pass FSR (Filter=2) bypassing coalesced 32x4 Linear blit
-       - DXVK 3.1.1 crash or slow DXVK-Sarek fallback on Adreno 640 (picks optimal
-         Proton 11 ARM64 DXVK 2.7.1 when available)
-       - tu_override_uncached_as_cache_coherent regression & Steam Frame VR layers
-  4. Multi-target applier:
-       - Launch-time hook (`armada-game-opt --launch-env <appid>`) called by
-         Armada's native `armada_launch_plugins` wrapper on every game start
-       - Writes per-game overrides to /etc/armada/game-tweaks.json
-       - Updates Steam CompatTool & LaunchOptions live via Steam CEF (when running)
-       - Safely tunes supported in-game configs (with automatic .orig.bak backup)
-       - Live in-game DRM GPU (game vs gamescope) & CPU bottleneck telemetry
+     detects graphics API (D3D8..12 / OpenGL / Vulkan), engine family (Bugbear,
+     FromSoftware, UE3/4/5, Unity, Source, RE Engine, Factorio, Godot, Native)
+     and workload class.
+  3. NVIDIA App / GeForce Experience-style Configuration Interaction-Point Engine:
+     discovers real in-game graphics configs across Wine prefixes, Linux user
+     dirs, and game directories (dedicated adapters for FlatOut UC options.cfg,
+     FromSoftware GraphicsConfig.xml, Factorio config.ini, Unreal Engine
+     GameUserSettings.ini, Source video.txt, RE Engine config.ini, plus a
+     universal heuristic scanner for unknown/newly installed games). Extracts
+     concrete graphics interaction points (Shadows, Reflections, Particles,
+     Foliage, Motion Blur, Sun Flare/Bloom, SSAO, AA, DoF, Textures, Draw
+     Distance), preserves syntax & creates automatic .orig.bak backups.
+  4. Full manual per-game overrides (Proton, FEX, CPU cores, Gamescope scaler,
+     DXVK floatEmulation / presentMode / frameLatency / compilerThreads / Async,
+     LAA, Turnip cache fix, Steam Resolution Override, individual in-game effects).
+  5. Automatic optimization for newly installed Steam games (background library
+     watcher on StateFlags == 4 + <25 ms launch-time hook `launch-env`).
 """
 
 from __future__ import annotations
 
 import argparse
 import base64
-import ctypes
 import glob
 import json
 import os
@@ -50,6 +49,11 @@ STEAM_ROOT_CANDIDATES = (
     Path("/home/armada/.local/share/Steam"),
     Path.home() / ".local/share/Steam",
 )
+USER_HOME_CANDIDATES = (
+    Path("/var/home/armada"),
+    Path("/home/armada"),
+    Path.home(),
+)
 GAME_TWEAKS_PATH = Path("/etc/armada/game-tweaks.json")
 STATE_DIR = Path("/var/lib/armada-auto-opt")
 CONFIG_PATH = STATE_DIR / "config.json"
@@ -65,19 +69,38 @@ APAREJO_MANGO_DIR_CANDIDATES = (
 
 VALID_MODES = ("auto", "performance", "balanced", "quality", "compatible", "off")
 
+DEFAULT_MANUAL: Dict[str, Any] = {
+    "compat_tool": "auto",          # auto | proton_11-arm64 | armada-proton | native
+    "fex_profile": "auto",          # auto | fast | default | compatible
+    "cores": "big",                 # big | all
+    "gs_filter": -1,                # -1=auto | 0=Linear 32x4 | 1=Nearest | 2=FSR | 3=NIS
+    "dxvk_float_emulation": "auto", # auto | Strict | True | False
+    "present_mode": "auto",         # auto | mailbox | fifo | immediate
+    "max_frame_latency": 0,         # 0=auto | 1 | 2 | 3
+    "compiler_threads": 0,          # 0=auto | 1 | 2 | 3 | 4
+    "dxvk_async": "auto",           # auto | on | off
+    "large_address_aware": "auto",  # auto | on | off
+    "turnip_cache_fix": True,       # True -> tu_override_uncached_as_cache_coherent=false
+    "steam_res_override": "auto",   # auto | on | off
+    "effects": {},                  # { "<point_id>": "<value>" }
+}
+
 DEFAULT_CONFIG: Dict[str, Any] = {
     "enabled": True,
     "auto_on_launch": True,
+    "auto_optimize_new_games": True,
     "block_vela_without_npu": True,
     "block_aparejo_mangohud": True,
     "prefer_coalesced_linear": True,
     "sync_steam_compat": True,
+    "sync_steam_resolution": True,
     "default_mode": "auto",
-    "games": {},  # { "<appid>": { "mode": "auto|performance|balanced|quality|compatible|off", "resolution": "auto|1280x800|...", "custom_env": {} } }
+    "seen_appids": [],
+    "games": {},
 }
 
 # Curated ARM64 / Adreno / FEX compatibility & performance overrides
-# (supplemented by automatic PE/DLL/engine analysis for ALL unknown games)
+# (supplemented by automatic PE/DLL/engine & NVIDIA-style config analysis for ALL games)
 CURATED_APPS: Dict[str, Dict[str, Any]] = {
     "236430": {
         "engine": "FromSoftware (D3D9)",
@@ -91,8 +114,8 @@ CURATED_APPS: Dict[str, Dict[str, Any]] = {
         "res_perf": "1280x800",
         "res_bal": "1280x800",
         "res_qual": "1600x1000",
-        "notes_ru": "DX9 FromSoftware (60 FPS фикс): Proton 11 DXVK 2.7.1 быстрее Sarek в 2.5x; отключает Vela GPU-фоллбэк и двойной апскейл Gamescope.",
-        "notes_en": "DX9 FromSoftware (60 FPS physics): Proton 11 DXVK 2.7.1 is 2.5x faster on GPU than Sarek; disables Vela GPU fallback & Gamescope double-upscale.",
+        "notes_ru": "DX9 FromSoftware (60 FPS): Proton 11 DXVK 2.7.1 + Strict float (фикс чёрного персонажа) + тюнинг GraphicsConfig.xml.",
+        "notes_en": "DX9 FromSoftware (60 FPS): Proton 11 DXVK 2.7.1 + Strict float (character-creator fix) + GraphicsConfig.xml tuning.",
     },
     "335300": {
         "engine": "FromSoftware (D3D11 SotFS)",
@@ -106,8 +129,8 @@ CURATED_APPS: Dict[str, Dict[str, Any]] = {
         "res_perf": "1280x800",
         "res_bal": "1280x800",
         "res_qual": "1440x900",
-        "notes_ru": "DX11 Scholar of the First Sin: Proton 11 DXVK 2.7.1 + 1280×800 + без Vela GPU.",
-        "notes_en": "DX11 Scholar of the First Sin: Proton 11 DXVK 2.7.1 + 1280x800 + no Vela GPU overhead.",
+        "notes_ru": "DX11 Scholar of the First Sin: Proton 11 DXVK 2.7.1 + 1280×800 + тюнинг GraphicsConfig.xml.",
+        "notes_en": "DX11 Scholar of the First Sin: Proton 11 DXVK 2.7.1 + 1280x800 + GraphicsConfig.xml tuning.",
     },
     "12360": {
         "engine": "Bugbear (D3D9)",
@@ -119,10 +142,10 @@ CURATED_APPS: Dict[str, Dict[str, Any]] = {
         "dxvk_cfg": "d3d9.maxFrameLatency=1;dxvk.numCompilerThreads=3",
         "present_mode": "mailbox",
         "res_perf": "1280x800",
-        "res_bal": "1600x1000",
+        "res_bal": "1440x900",
         "res_qual": "1920x1200",
-        "notes_ru": "FlatOut UC (DX9): Proton 11 DXVK 2.7.1 + FEX Fast + DirectInput fix.",
-        "notes_en": "FlatOut UC (DX9): Proton 11 DXVK 2.7.1 + FEX Fast + DirectInput fix.",
+        "notes_ru": "FlatOut UC (DX9): патчит эффекты в options.cfg (тени, отражения, частицы, Motion Blur, SunFlare) + принудительное разрешение Steam.",
+        "notes_en": "FlatOut UC (DX9): patches options.cfg effects (shadows, reflections, particles, Motion Blur, SunFlare) + Steam resolution override.",
     },
     "427520": {
         "engine": "Factorio (Native/2D)",
@@ -134,8 +157,8 @@ CURATED_APPS: Dict[str, Dict[str, Any]] = {
         "res_perf": "1920x1200",
         "res_bal": "2560x1600",
         "res_qual": "2560x1600",
-        "notes_ru": "Лёгкая 2D/CPU стратегия — нативное разрешение и приоритет Prime-ядра.",
-        "notes_en": "Lightweight 2D/CPU strategy — native resolution & Prime-core boost.",
+        "notes_ru": "Лёгкая 2D/CPU стратегия — нативное разрешение, приоритет Prime-ядра и тюнинг config.ini.",
+        "notes_en": "Lightweight 2D/CPU strategy — native resolution, Prime-core boost, and config.ini tuning.",
     },
     "200260": {
         "engine": "Unreal Engine 3 (Batman AC)",
@@ -185,11 +208,76 @@ def _find_steam_root() -> Path:
     return STEAM_ROOT_CANDIDATES[0]
 
 
+def _find_user_home() -> Path:
+    for p in USER_HOME_CANDIDATES:
+        if p.is_dir():
+            return p
+    return Path.home()
+
+
 def _read_text(path: Path, default: str = "") -> str:
     try:
         return path.read_text(encoding="utf-8", errors="ignore").strip()
     except OSError:
         return default
+
+
+def _chown_armada(path: Path) -> None:
+    if os.geteuid() == 0:
+        try:
+            os.chown(path, 1000, 1000)
+        except OSError:
+            pass
+
+
+def sanitize_manual(raw: Any) -> Dict[str, Any]:
+    out = json.loads(json.dumps(DEFAULT_MANUAL))
+    if not isinstance(raw, dict):
+        return out
+    if raw.get("compat_tool") in ("auto", "proton_11-arm64", "armada-proton", "native") or (
+        isinstance(raw.get("compat_tool"), str) and raw.get("compat_tool")
+    ):
+        out["compat_tool"] = str(raw["compat_tool"])
+    if raw.get("fex_profile") in ("auto", "fast", "default", "compatible"):
+        out["fex_profile"] = raw["fex_profile"]
+    if raw.get("cores") in ("big", "all"):
+        out["cores"] = raw["cores"]
+    if "gs_filter" in raw:
+        try:
+            v = int(raw["gs_filter"])
+            if v in (-1, 0, 1, 2, 3):
+                out["gs_filter"] = v
+        except (TypeError, ValueError):
+            pass
+    if raw.get("dxvk_float_emulation") in ("auto", "Strict", "True", "False"):
+        out["dxvk_float_emulation"] = raw["dxvk_float_emulation"]
+    if raw.get("present_mode") in ("auto", "mailbox", "fifo", "immediate"):
+        out["present_mode"] = raw["present_mode"]
+    if "max_frame_latency" in raw:
+        try:
+            v = int(raw["max_frame_latency"])
+            if v in (0, 1, 2, 3):
+                out["max_frame_latency"] = v
+        except (TypeError, ValueError):
+            pass
+    if "compiler_threads" in raw:
+        try:
+            v = int(raw["compiler_threads"])
+            if v in (0, 1, 2, 3, 4):
+                out["compiler_threads"] = v
+        except (TypeError, ValueError):
+            pass
+    if raw.get("dxvk_async") in ("auto", "on", "off"):
+        out["dxvk_async"] = raw["dxvk_async"]
+    if raw.get("large_address_aware") in ("auto", "on", "off"):
+        out["large_address_aware"] = raw["large_address_aware"]
+    if "turnip_cache_fix" in raw:
+        out["turnip_cache_fix"] = bool(raw["turnip_cache_fix"])
+    if raw.get("steam_res_override") in ("auto", "on", "off"):
+        out["steam_res_override"] = raw["steam_res_override"]
+    if isinstance(raw.get("effects"), dict):
+        out["effects"] = {str(k): str(v) for k, v in raw["effects"].items() if v is not None}
+    return out
 
 
 def load_config() -> Dict[str, Any]:
@@ -199,14 +287,17 @@ def load_config() -> Dict[str, Any]:
             raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
             if isinstance(raw, dict):
                 for k in (
-                    "enabled", "auto_on_launch", "block_vela_without_npu",
-                    "block_aparejo_mangohud", "prefer_coalesced_linear",
-                    "sync_steam_compat",
+                    "enabled", "auto_on_launch", "auto_optimize_new_games",
+                    "block_vela_without_npu", "block_aparejo_mangohud",
+                    "prefer_coalesced_linear", "sync_steam_compat",
+                    "sync_steam_resolution",
                 ):
                     if k in raw:
                         cfg[k] = bool(raw[k])
                 if raw.get("default_mode") in VALID_MODES:
                     cfg["default_mode"] = raw["default_mode"]
+                if isinstance(raw.get("seen_appids"), list):
+                    cfg["seen_appids"] = [str(x) for x in raw["seen_appids"] if str(x).isdigit()]
                 if isinstance(raw.get("games"), dict):
                     cfg["games"] = raw["games"]
     except Exception:
@@ -246,7 +337,6 @@ def probe_hardware(force_refresh: bool = False) -> Dict[str, Any]:
     if _HW_CACHE is not None and not force_refresh:
         return _HW_CACHE
 
-    # Fast per-boot cache so launch-time hook stays <25ms (avoids re-probing Vulkan every launch)
     hw_cache_path = Path("/run/armada-auto-opt-hw.json")
     if not force_refresh and hw_cache_path.is_file():
         try:
@@ -273,7 +363,6 @@ def probe_hardware(force_refresh: bool = False) -> Dict[str, Any]:
         "protons": {},
     }
 
-    # Device / SoC model
     model = _read_text(Path("/sys/firmware/devicetree/base/model")).rstrip("\x00")
     compat = _read_text(Path("/sys/firmware/devicetree/base/compatible")).replace("\x00", " ")
     if "sm8150" in compat or "nabu" in compat or "Pad 5" in model:
@@ -287,11 +376,10 @@ def probe_hardware(force_refresh: bool = False) -> Dict[str, Any]:
         hw["gpu"] = "Adreno 650"
         hw["is_adreno_6xx"] = True
         hw["has_vela_npu"] = False
-    elif "sm8450" in compat or "sm8475" in compat or "sm8550" in compat or "sm8650" in compat:
+    elif any(k in compat for k in ("sm8450", "sm8475", "sm8550", "sm8650")):
         hw["soc"] = "Snapdragon 8 Gen 1+"
         hw["has_vela_npu"] = True
 
-    # RAM size
     try:
         for ln in Path("/proc/meminfo").read_text().splitlines():
             if ln.startswith("MemTotal:"):
@@ -300,7 +388,6 @@ def probe_hardware(force_refresh: bool = False) -> Dict[str, Any]:
     except OSError:
         pass
 
-    # Vulkan features check (fast via armada-proton utilities if installed, else vulkaninfo)
     steam_root = _find_steam_root()
     ap_dir = steam_root / "compatibilitytools.d" / "armada-proton"
     if (ap_dir / "utilities.py").is_file():
@@ -321,7 +408,6 @@ def probe_hardware(force_refresh: bool = False) -> Dict[str, Any]:
         hw["vk_storage_8bit"] = False
         hw["vk_gpl"] = False
 
-    # Installed Protons
     p11 = steam_root / "steamapps/common/Proton 11.0 (ARM64)"
     if (p11 / "proton").is_file():
         hw["protons"]["proton_11-arm64"] = {
@@ -385,7 +471,6 @@ def inspect_binary(path: Path) -> Dict[str, Any]:
                         info["arch"] = "win64"
                     elif machine == 0xAA64:
                         info["arch"] = "win_arm64"
-                # Scan first 6 MB + tail 2 MB for imported Graphics DLLs (fast, <15ms)
                 f.seek(0)
                 sample = f.read(min(st.st_size, 6 * 1024 * 1024)).lower()
                 if st.st_size > 6 * 1024 * 1024:
@@ -437,6 +522,7 @@ def scan_installed_games() -> List[Dict[str, Any]]:
         m_name = re.search(r'"name"\s+"([^"]+)"', txt)
         m_dir = re.search(r'"installdir"\s+"([^"]+)"', txt)
         m_sz = re.search(r'"SizeOnDisk"\s+"(\d+)"', txt)
+        m_sf = re.search(r'"StateFlags"\s+"(\d+)"', txt)
         if not (m_id and m_name and m_dir):
             continue
         aid = m_id.group(1)
@@ -445,11 +531,13 @@ def scan_installed_games() -> List[Dict[str, Any]]:
             continue
         install_path = steamapps / "common" / m_dir.group(1)
         size_gb = round(int(m_sz.group(1)) / (1024 ** 3), 2) if m_sz else 0.0
+        state_flags = int(m_sf.group(1)) if m_sf else 4
         games.append({
             "appid": aid,
             "name": name,
             "install_dir": str(install_path),
             "size_gb": size_gb,
+            "state_flags": state_flags,
         })
     return games
 
@@ -462,7 +550,6 @@ def _read_steam_vdf_state(appid: str) -> Dict[str, Any]:
         "vela_sgsr3": False,
         "aparejo_mangohud": False,
     }
-    # CompatToolMapping in config.vdf
     cfg_txt = _read_text(steam_root / "config/config.vdf")
     m_map = re.search(r'"CompatToolMapping"\s*\{(.*?)\n\t\t\t\}', cfg_txt, re.S)
     if m_map:
@@ -472,7 +559,6 @@ def _read_steam_vdf_state(appid: str) -> Dict[str, Any]:
             if m_n:
                 state["compat_tool"] = m_n.group(1)
 
-    # LaunchOptions in localconfig.vdf
     for lcfg in glob.glob(str(steam_root / "userdata/*/config/localconfig.vdf")):
         ltxt = _read_text(Path(lcfg))
         m_app = re.search(rf'"{re.escape(appid)}"\s*\{{([^}}]*)\}}', ltxt, re.S)
@@ -482,7 +568,6 @@ def _read_steam_vdf_state(appid: str) -> Dict[str, Any]:
                 state["launch_options"] = m_lo.group(1).replace('\\"', '"')
                 break
 
-    # Vela sgsr3 list
     for vp in VELA_SETTINGS_CANDIDATES:
         if vp.is_file():
             try:
@@ -493,7 +578,6 @@ def _read_steam_vdf_state(appid: str) -> Dict[str, Any]:
                 pass
             break
 
-    # Aparejo mangohud layer
     for ad in APAREJO_MANGO_DIR_CANDIDATES:
         if (ad / f"{appid}.conf").is_file():
             state["aparejo_mangohud"] = True
@@ -503,7 +587,6 @@ def _read_steam_vdf_state(appid: str) -> Dict[str, Any]:
 
 
 def _inspect_game_files_cached(appid: str, install_dir: str, size_gb: float, force: bool = False) -> Dict[str, Any]:
-    """Inspect exe arch/APIs & engine markers with disk cache keyed by install_dir mtime + size."""
     root = Path(install_dir) if install_dir else None
     dir_sig = ""
     if root and root.is_dir():
@@ -525,7 +608,10 @@ def _inspect_game_files_cached(appid: str, install_dir: str, size_gb: float, for
                 except Exception:
                     pass
 
-    skip_exe = ("unins", "crash", "redist", "vcredist", "dxsetup", "dotnet", "launcher", "easyanticheat", "start_protected", "unitycrash")
+    skip_exe = (
+        "unins", "crash", "redist", "vcredist", "dxsetup", "dotnet", "launcher",
+        "easyanticheat", "start_protected", "unitycrash",
+    )
     exes: List[Tuple[int, Path]] = []
     files_lower: set[str] = set()
     if root and root.is_dir():
@@ -577,6 +663,839 @@ def _inspect_game_files_cached(appid: str, install_dir: str, size_gb: float, for
     return ent
 
 
+# ---------------------------------------------------------------------------
+# NVIDIA App / GeForce Experience-Style Configuration Interaction-Point Engine
+# ---------------------------------------------------------------------------
+# Canonical graphics interaction-point descriptors (shared across adapters & heuristic scanner)
+CANONICAL_EFFECTS: List[Dict[str, Any]] = [
+    {
+        "id": "shadows",
+        "label_ru": "Тени",
+        "label_en": "Shadows",
+        "patterns": (r"shadowquality", r"shadow_quality", r"shadowmap", r"shadows", r"dynamicshadows", r"castshadows"),
+        "perf": "min", "bal": "low", "qual": "mid",
+    },
+    {
+        "id": "reflections",
+        "label_ru": "Отражения / Вода",
+        "label_en": "Reflections / Water",
+        "patterns": (r"reflectionquality", r"reflection_quality", r"reflections", r"waterquality", r"watersurfacequality", r"ssr"),
+        "perf": "min", "bal": "low", "qual": "mid",
+    },
+    {
+        "id": "particles",
+        "label_ru": "Частицы / Эффекты",
+        "label_en": "Particles / Effects",
+        "patterns": (r"particlequality", r"particle_quality", r"particles", r"effectsquality", r"effects_quality", r"volumetricfog", r"fogquality"),
+        "perf": "min", "bal": "low", "qual": "mid",
+    },
+    {
+        "id": "foliage",
+        "label_ru": "Растительность / Трава",
+        "label_en": "Foliage / Grass",
+        "patterns": (r"foliagequality", r"foliage_quality", r"foliage", r"grassquality", r"grass_quality", r"vegetation"),
+        "perf": "min", "bal": "low", "qual": "mid",
+    },
+    {
+        "id": "motion_blur",
+        "label_ru": "Размытие в движении",
+        "label_en": "Motion Blur",
+        "patterns": (r"motionblur", r"motion_blur", r"cameramotionblur", r"ps2motionblur"),
+        "perf": "off", "bal": "off", "qual": "off",
+    },
+    {
+        "id": "aa",
+        "label_ru": "Сглаживание (AA)",
+        "label_en": "Anti-Aliasing",
+        "patterns": (r"antialiasing", r"antialias", r"anti_aliasing", r"msaa", r"fxaa", r"taa"),
+        "perf": "off", "bal": "off", "qual": "low",
+    },
+    {
+        "id": "ssao",
+        "label_ru": "Затенение (SSAO / AO)",
+        "label_en": "Ambient Occlusion",
+        "patterns": (r"ssao", r"hbao", r"ambientocclusion", r"ambient_occlusion"),
+        "perf": "off", "bal": "off", "qual": "low",
+    },
+    {
+        "id": "dof",
+        "label_ru": "Глубина резкости (DoF)",
+        "label_en": "Depth of Field",
+        "patterns": (r"depthoffield", r"depth_of_field", r"^dof$"),
+        "perf": "off", "bal": "off", "qual": "off",
+    },
+    {
+        "id": "bloom",
+        "label_ru": "Блики / Bloom",
+        "label_en": "Bloom / Sun Flare",
+        "patterns": (r"sunflare", r"lensflare", r"bloomquality", r"^bloom$", r"lightshafts", r"godrays"),
+        "perf": "off", "bal": "off", "qual": "on",
+    },
+    {
+        "id": "postprocess",
+        "label_ru": "Постобработка",
+        "label_en": "Post-Processing",
+        "patterns": (r"postprocessquality", r"postprocess", r"post_processing", r"shadingquality"),
+        "perf": "min", "bal": "low", "qual": "mid",
+    },
+    {
+        "id": "textures",
+        "label_ru": "Качество текстур",
+        "label_en": "Texture Quality",
+        "patterns": (r"texturequality", r"texture_quality", r"texturedetail", r"graphics-quality"),
+        "perf": "mid", "bal": "high", "qual": "high",
+    },
+    {
+        "id": "distance",
+        "label_ru": "Дальность прорисовки",
+        "label_en": "Draw Distance / LOD",
+        "patterns": (r"viewdistancequality", r"viewdistance", r"drawdistance", r"visibility", r"trackdetail", r"lodquality"),
+        "perf": "low", "bal": "mid", "qual": "high",
+    },
+    {
+        "id": "vsync",
+        "label_ru": "Вертикальная синхр. (VSync)",
+        "label_en": "VSync",
+        "patterns": (r"^vsync$", r"verticalsync", r"busevsync", r"mat_vsync"),
+        "perf": "off", "bal": "off", "qual": "off",
+    },
+]
+
+
+def _backup_path_for(cfg_file: Path) -> Path:
+    return Path(str(cfg_file) + ".orig.bak")
+
+
+def _ensure_backup(cfg_file: Path) -> Path:
+    bak = _backup_path_for(cfg_file)
+    if not bak.is_file() and cfg_file.is_file():
+        shutil.copy2(cfg_file, bak)
+        _chown_armada(bak)
+    return bak
+
+
+def _short_cfg_label(cfg_file: Path) -> str:
+    parts = cfg_file.parts
+    if len(parts) >= 2:
+        return f"{parts[-2]}/{parts[-1]}"
+    return cfg_file.name
+
+
+def _opt_list(*pairs: Tuple[str, str, str]) -> List[Dict[str, str]]:
+    return [{"value": v, "label_ru": ru, "label_en": en} for v, ru, en in pairs]
+
+
+def _flatout_discover(appid: str, install_dir: str) -> Optional[Dict[str, Any]]:
+    steam_root = _find_steam_root()
+    cands = [
+        steam_root / f"steamapps/compatdata/{appid}/pfx/drive_c/users/steamuser/AppData/Local/FlatOut Ultimate Carnage/Savegame/options.cfg",
+        steam_root / f"steamapps/compatdata/{appid}/pfx/drive_c/users/steamuser/AppData/Local/FlatOut Ultimate Carnage CE/Savegame/options.cfg",
+    ]
+    if install_dir:
+        cands.append(Path(install_dir) / "Savegame/options.cfg")
+    cfg_file = next((p for p in cands if p.is_file()), None)
+    if not cfg_file:
+        return None
+    txt = cfg_file.read_text(encoding="utf-8", errors="ignore")
+
+    def _get(key: str, default: str) -> str:
+        m = re.search(rf"(?m)^\s*Settings\.Visual\.{re.escape(key)}\s*=\s*([A-Za-z0-9_.-]+)", txt)
+        return m.group(1).strip() if m else default
+
+    lvl02 = _opt_list(("0", "Выкл / Мин", "Off / Low"), ("1", "Средне", "Medium"), ("2", "Макс", "High"))
+    bool_tf = _opt_list(("FALSE", "Выкл", "Off"), ("TRUE", "Вкл", "On"))
+    blur_opts = _opt_list(("0", "Выкл", "Off"), ("40", "Слабо", "Low"), ("80", "Вкл (80)", "On (80)"))
+    vis_opts = _opt_list(("60", "60%", "60%"), ("80", "80%", "80%"), ("100", "100%", "100%"))
+
+    # Normalize arbitrary blur/vis numbers to nearest option for clean UI selection
+    raw_blur = _get("PS2MotionBlurIngame", "80")
+    try:
+        b_i = int(float(raw_blur))
+        cur_blur = "0" if b_i <= 10 else ("40" if b_i <= 55 else "80")
+    except ValueError:
+        cur_blur = "0"
+    raw_vis = _get("Visibility", "100")
+    try:
+        v_i = int(float(raw_vis))
+        cur_vis = "60" if v_i <= 68 else ("80" if v_i <= 90 else "100")
+    except ValueError:
+        cur_vis = "100"
+
+    points = [
+        {
+            "id": "shadows", "key": "Settings.Visual.ShadowQuality", "mirror_key": "Settings.Visual.CustomPresetShadowQuality",
+            "label_ru": "Тени (ShadowQuality)", "label_en": "Shadows (ShadowQuality)",
+            "options": lvl02, "current": _get("ShadowQuality", "2"),
+            "rec": {"performance": "0", "balanced": "1", "quality": "1", "auto": "1", "compatible": "0"},
+        },
+        {
+            "id": "reflections", "key": "Settings.Visual.ReflectionQuality", "mirror_key": "Settings.Visual.CustomPresetReflectionQuality",
+            "label_ru": "Отражения машин (Reflection)", "label_en": "Car Reflections",
+            "options": lvl02, "current": _get("ReflectionQuality", "2"),
+            "rec": {"performance": "0", "balanced": "1", "quality": "2", "auto": "1", "compatible": "0"},
+        },
+        {
+            "id": "particles", "key": "Settings.Visual.ParticleQuality", "mirror_key": "Settings.Visual.CustomPresetParticleQuality",
+            "label_ru": "Частицы / Дым (Particles)", "label_en": "Particles / Smoke",
+            "options": lvl02, "current": _get("ParticleQuality", "2"),
+            "rec": {"performance": "0", "balanced": "1", "quality": "1", "auto": "1", "compatible": "0"},
+        },
+        {
+            "id": "foliage", "key": "Settings.Visual.FoliageQuality", "mirror_key": "Settings.Visual.CustomPresetFoliageQuality",
+            "label_ru": "Растительность (Foliage)", "label_en": "Foliage / Trees",
+            "options": lvl02, "current": _get("FoliageQuality", "2"),
+            "rec": {"performance": "0", "balanced": "1", "quality": "2", "auto": "1", "compatible": "0"},
+        },
+        {
+            "id": "motion_blur", "key": "Settings.Visual.PS2MotionBlurIngame", "mirror_key": "",
+            "label_ru": "Размытие в движении (Blur)", "label_en": "Motion Blur",
+            "options": blur_opts, "current": cur_blur,
+            "rec": {"performance": "0", "balanced": "0", "quality": "0", "auto": "0", "compatible": "0"},
+        },
+        {
+            "id": "bloom", "key": "Settings.Visual.SunFlare", "mirror_key": "",
+            "label_ru": "Солнечные блики (SunFlare)", "label_en": "Sun Flare / Glare",
+            "options": bool_tf, "current": _get("SunFlare", "TRUE").upper(),
+            "rec": {"performance": "FALSE", "balanced": "FALSE", "quality": "TRUE", "auto": "FALSE", "compatible": "FALSE"},
+        },
+        {
+            "id": "distance", "key": "Settings.Visual.TrackDetail", "mirror_key": "",
+            "label_ru": "Детализация трассы", "label_en": "Track Detail",
+            "options": lvl02, "current": _get("TrackDetail", "2"),
+            "rec": {"performance": "1", "balanced": "1", "quality": "2", "auto": "1", "compatible": "1"},
+        },
+        {
+            "id": "visibility", "key": "Settings.Visual.Visibility", "mirror_key": "Settings.Visual.CustomPresetVisibility",
+            "label_ru": "Дальность видимости", "label_en": "View Visibility",
+            "options": vis_opts, "current": cur_vis,
+            "rec": {"performance": "80", "balanced": "80", "quality": "100", "auto": "80", "compatible": "60"},
+        },
+        {
+            "id": "textures", "key": "Settings.Visual.TextureQuality", "mirror_key": "Settings.Visual.CustomPresetTextureQuality",
+            "label_ru": "Качество текстур", "label_en": "Texture Quality",
+            "options": lvl02, "current": _get("TextureQuality", "2"),
+            "rec": {"performance": "2", "balanced": "2", "quality": "2", "auto": "2", "compatible": "1"},
+        },
+    ]
+    return {
+        "found": True,
+        "adapter": "flatout_cfg",
+        "adapter_label_ru": "Bugbear Engine (options.cfg)",
+        "adapter_label_en": "Bugbear Engine (options.cfg)",
+        "file": str(cfg_file),
+        "file_short": _short_cfg_label(cfg_file),
+        "has_backup": _backup_path_for(cfg_file).is_file(),
+        "points": points,
+    }
+
+
+def _flatout_apply(info: Dict[str, Any], values: Dict[str, str], resolution: str) -> str:
+    cfg_file = Path(info["file"])
+    _ensure_backup(cfg_file)
+    txt = cfg_file.read_text(encoding="utf-8", errors="ignore")
+
+    def _set_lua_key(text: str, full_key: str, val: str) -> str:
+        pat = re.compile(rf"(?m)^(\s*{re.escape(full_key)}\s*=\s*)([A-Za-z0-9_.-]+)(.*)$")
+        if pat.search(text):
+            return pat.sub(lambda m: f"{m.group(1)}{val}{m.group(3)}", text, count=1)
+        return text.rstrip("\r\n") + f"\n{full_key} = {val}\n"
+
+    changed = 0
+    for pt in info["points"]:
+        pid = pt["id"]
+        if pid not in values:
+            continue
+        val = str(values[pid])
+        txt = _set_lua_key(txt, pt["key"], val)
+        if pt.get("mirror_key"):
+            txt = _set_lua_key(txt, pt["mirror_key"], val)
+        changed += 1
+
+    # QualityPreset = 3 (Custom) ensures FlatOut UC honors all CustomPreset & Visual overrides
+    if changed > 0:
+        txt = _set_lua_key(txt, "Settings.Visual.QualityPreset", "3")
+
+    cfg_file.write_text(txt, encoding="utf-8")
+    _chown_armada(cfg_file)
+    return f"options.cfg patched ({changed} effects, QualityPreset=Custom)"
+
+
+def _fromsoft_discover(appid: str) -> Optional[Dict[str, Any]]:
+    steam_root = _find_steam_root()
+    roaming = steam_root / f"steamapps/compatdata/{appid}/pfx/drive_c/users/steamuser/AppData/Roaming"
+    cands = [
+        roaming / "DarkSoulsII/GraphicsConfig.xml",
+        roaming / "DarkSoulsIII/GraphicsConfig.xml",
+        roaming / "Sekiro/GraphicsConfig.xml",
+        roaming / "EldenRing/GraphicsConfig.xml",
+    ]
+    cfg_file = next((p for p in cands if p.is_file()), None)
+    if not cfg_file:
+        return None
+    raw = cfg_file.read_bytes()
+    enc = "utf-16" if raw.startswith((b"\xff\xfe", b"\xfe\xff")) or b"\x00<\x00" in raw[:120] else "utf-8"
+    xml = raw.decode(enc, errors="ignore")
+
+    def _tag(name: str, default: str) -> str:
+        m = re.search(rf"<{re.escape(name)}>([^<]*)</{re.escape(name)}>", xml)
+        return m.group(1).strip() if m else default
+
+    sh_opts = _opt_list(("DISABLE", "Выкл", "Off"), ("LOW", "Низк", "Low"), ("MEDIUM", "Средн", "Medium"), ("HIGH", "Высок", "High"))
+    lmh_opts = _opt_list(("LOW", "Низк", "Low"), ("MEDIUM", "Средн", "Medium"), ("HIGH", "Высок", "High"))
+    on_off = _opt_list(("OFF", "Выкл", "Off"), ("ON", "Вкл", "On"))
+    ssao_opts = _opt_list(("OFF", "Выкл", "Off"), ("MEDIUM", "Средн", "Medium"), ("HIGH", "Высок", "High"))
+
+    points: List[Dict[str, Any]] = []
+    specs = [
+        ("shadows", "ShadowQuality", "Тени (ShadowQuality)", "Shadows", sh_opts,
+         {"performance": "DISABLE", "balanced": "LOW", "quality": "LOW", "auto": "LOW", "compatible": "DISABLE"}),
+        ("particles", "EffectsQuality", "Эффекты (Effects)", "Effects Quality", lmh_opts,
+         {"performance": "LOW", "balanced": "LOW", "quality": "MEDIUM", "auto": "LOW", "compatible": "LOW"}),
+        ("reflections", "WaterSurfaceQuality", "Вода / Отражения", "Water Surface", lmh_opts,
+         {"performance": "LOW", "balanced": "LOW", "quality": "MEDIUM", "auto": "LOW", "compatible": "LOW"}),
+        ("textures", "TextureQuality", "Текстуры", "Texture Quality", lmh_opts,
+         {"performance": "HIGH", "balanced": "HIGH", "quality": "HIGH", "auto": "HIGH", "compatible": "MEDIUM"}),
+        ("models", "ModelQuality", "Детализация моделей", "Model Quality", lmh_opts,
+         {"performance": "HIGH", "balanced": "HIGH", "quality": "HIGH", "auto": "HIGH", "compatible": "MEDIUM"}),
+        ("aa", "Antialiasing", "Сглаживание (AA)", "Anti-Aliasing", on_off,
+         {"performance": "OFF", "balanced": "OFF", "quality": "OFF", "auto": "OFF", "compatible": "OFF"}),
+        ("motion_blur", "MotionBlur", "Размытие в движении", "Motion Blur", on_off,
+         {"performance": "OFF", "balanced": "OFF", "quality": "OFF", "auto": "OFF", "compatible": "OFF"}),
+        ("dof", "DepthOfField", "Глубина резкости (DoF)", "Depth of Field", on_off,
+         {"performance": "OFF", "balanced": "OFF", "quality": "OFF", "auto": "OFF", "compatible": "OFF"}),
+        ("ssao", "SSAO", "Затенение (SSAO)", "Ambient Occlusion (SSAO)", ssao_opts,
+         {"performance": "OFF", "balanced": "OFF", "quality": "OFF", "auto": "OFF", "compatible": "OFF"}),
+    ]
+    for pid, tag, lru, len_, opts, rec in specs:
+        if f"<{tag}>" in xml:
+            cur = _tag(tag, opts[0]["value"])
+            # Normalize unknown value cleanly
+            if cur not in [o["value"] for o in opts]:
+                opts = opts + [{"value": cur, "label_ru": cur, "label_en": cur}]
+            points.append({
+                "id": pid, "key": tag,
+                "label_ru": lru, "label_en": len_,
+                "options": opts, "current": cur, "rec": rec,
+            })
+
+    if not points:
+        return None
+    return {
+        "found": True,
+        "adapter": "fromsoft_xml",
+        "adapter_label_ru": "FromSoftware (GraphicsConfig.xml)",
+        "adapter_label_en": "FromSoftware (GraphicsConfig.xml)",
+        "file": str(cfg_file),
+        "file_short": _short_cfg_label(cfg_file),
+        "encoding": enc,
+        "has_backup": _backup_path_for(cfg_file).is_file(),
+        "points": points,
+    }
+
+
+def _fromsoft_apply(info: Dict[str, Any], values: Dict[str, str], resolution: str) -> str:
+    cfg_file = Path(info["file"])
+    _ensure_backup(cfg_file)
+    enc = info.get("encoding", "utf-16")
+    xml = cfg_file.read_bytes().decode(enc, errors="ignore")
+    if "x" in resolution:
+        try:
+            w, h = map(int, resolution.split("x", 1))
+            xml = re.sub(r"<Resolution-FullScreenWidth>\d+</Resolution-FullScreenWidth>", f"<Resolution-FullScreenWidth>{w}</Resolution-FullScreenWidth>", xml)
+            xml = re.sub(r"<Resolution-FullScreenHeight>\d+</Resolution-FullScreenHeight>", f"<Resolution-FullScreenHeight>{h}</Resolution-FullScreenHeight>", xml)
+            xml = re.sub(r"<Resolution-WindowScreenWidth>\d+</Resolution-WindowScreenWidth>", f"<Resolution-WindowScreenWidth>{w}</Resolution-WindowScreenWidth>", xml)
+            xml = re.sub(r"<Resolution-WindowScreenHeight>\d+</Resolution-WindowScreenHeight>", f"<Resolution-WindowScreenHeight>{h}</Resolution-WindowScreenHeight>", xml)
+        except ValueError:
+            pass
+    changed = 0
+    for pt in info["points"]:
+        pid = pt["id"]
+        if pid not in values:
+            continue
+        k = pt["key"]
+        v = str(values[pid])
+        xml = re.sub(rf"<{re.escape(k)}>[^<]*</{re.escape(k)}>", f"<{k}>{v}</{k}>", xml)
+        changed += 1
+        if k == "MotionBlur" and "<CameraMotionBlur>" in xml:
+            xml = re.sub(r"<CameraMotionBlur>[^<]*</CameraMotionBlur>", f"<CameraMotionBlur>{v}</CameraMotionBlur>", xml)
+    cfg_file.write_bytes(xml.encode(enc))
+    _chown_armada(cfg_file)
+    return f"GraphicsConfig.xml -> {resolution} ({changed} effects)"
+
+
+def _factorio_discover(appid: str) -> Optional[Dict[str, Any]]:
+    if appid != "427520":
+        return None
+    home = _find_user_home()
+    cands = [
+        home / ".factorio/config/config.ini",
+        home / ".config/factorio/config.ini",
+    ]
+    cfg_file = next((p for p in cands if p.is_file()), None)
+    if not cfg_file:
+        return None
+    txt = cfg_file.read_text(encoding="utf-8", errors="ignore")
+
+    def _get(key: str, default: str) -> str:
+        # Prefer active (uncommented) line, fall back to commented default `; key=val`
+        m = re.search(rf"(?m)^\s*{re.escape(key)}\s*=\s*([^\r\n;#]+)", txt)
+        if m:
+            return m.group(1).strip()
+        m2 = re.search(rf"(?m)^\s*;\s*{re.escape(key)}\s*=\s*([^\r\n;#]+)", txt)
+        return m2.group(1).strip() if m2 else default
+
+    points = [
+        {
+            "id": "textures", "key": "graphics-quality",
+            "label_ru": "Качество спрайтов", "label_en": "Sprite Quality",
+            "options": _opt_list(("medium", "Средне (экономия RAM)", "Medium (Low RAM)"), ("high", "Высокое", "High")),
+            "current": _get("graphics-quality", "medium"),
+            "rec": {"performance": "medium", "balanced": "high", "quality": "high", "auto": "high", "compatible": "medium"},
+        },
+        {
+            "id": "atlas", "key": "max-texture-size",
+            "label_ru": "Макс. атлас текстур", "label_en": "Max Texture Atlas",
+            "options": _opt_list(("2048", "2048 px", "2048 px"), ("4096", "4096 px", "4096 px"), ("8192", "8192 px", "8192 px")),
+            "current": _get("max-texture-size", "4096"),
+            "rec": {"performance": "2048", "balanced": "4096", "quality": "8192", "auto": "4096", "compatible": "2048"},
+        },
+        {
+            "id": "vsync", "key": "v-sync",
+            "label_ru": "Вертикальная синхр. (VSync)", "label_en": "VSync",
+            "options": _opt_list(("false", "Выкл", "Off"), ("true", "Вкл", "On")),
+            "current": _get("v-sync", "false").lower(),
+            "rec": {"performance": "false", "balanced": "false", "quality": "true", "auto": "false", "compatible": "false"},
+        },
+    ]
+    return {
+        "found": True,
+        "adapter": "factorio_ini",
+        "adapter_label_ru": "Factorio (config.ini)",
+        "adapter_label_en": "Factorio (config.ini)",
+        "file": str(cfg_file),
+        "file_short": _short_cfg_label(cfg_file),
+        "has_backup": _backup_path_for(cfg_file).is_file(),
+        "points": points,
+    }
+
+
+def _factorio_apply(info: Dict[str, Any], values: Dict[str, str], resolution: str) -> str:
+    cfg_file = Path(info["file"])
+    _ensure_backup(cfg_file)
+    txt = cfg_file.read_text(encoding="utf-8", errors="ignore")
+    changed = 0
+    for pt in info["points"]:
+        pid = pt["id"]
+        if pid not in values:
+            continue
+        k = pt["key"]
+        v = str(values[pid])
+        p_active = re.compile(rf"(?m)^(\s*){re.escape(k)}\s*=\s*[^\r\n]*")
+        p_comment = re.compile(rf"(?m)^(\s*);\s*{re.escape(k)}\s*=\s*[^\r\n]*")
+        if p_active.search(txt):
+            txt = p_active.sub(lambda m: f"{m.group(1)}{k}={v}", txt, count=1)
+        elif p_comment.search(txt):
+            txt = p_comment.sub(lambda m: f"{m.group(1)}{k}={v}", txt, count=1)
+        elif "[graphics]" in txt:
+            txt = txt.replace("[graphics]", f"[graphics]\n{k}={v}", 1)
+        else:
+            txt += f"\n[graphics]\n{k}={v}\n"
+        changed += 1
+    cfg_file.write_text(txt, encoding="utf-8")
+    _chown_armada(cfg_file)
+    return f"config.ini patched ({changed} graphics keys)"
+
+
+def _unreal_discover(appid: str, install_dir: str) -> Optional[Dict[str, Any]]:
+    steam_root = _find_steam_root()
+    pfx_user = steam_root / f"steamapps/compatdata/{appid}/pfx/drive_c/users/steamuser"
+    cands: List[Path] = []
+    if pfx_user.is_dir():
+        cands.extend(pfx_user.glob("AppData/Local/*/Saved/Config/Windows*/GameUserSettings.ini"))
+        cands.extend(pfx_user.glob("Documents/My Games/*/Saved/Config/Windows*/GameUserSettings.ini"))
+    if install_dir and Path(install_dir).is_dir():
+        cands.extend(Path(install_dir).glob("*/Saved/Config/Windows*/GameUserSettings.ini"))
+    cfg_file = next((p for p in cands if p.is_file()), None)
+    if not cfg_file:
+        return None
+    txt = cfg_file.read_text(encoding="utf-8", errors="ignore")
+
+    def _get(key: str, default: str) -> str:
+        m = re.search(rf"(?m)^\s*{re.escape(key)}\s*=\s*([^\r\n;]+)", txt)
+        return m.group(1).strip() if m else default
+
+    ue03 = _opt_list(("0", "Низк (0)", "Low (0)"), ("1", "Средн (1)", "Med (1)"), ("2", "Высок (2)", "High (2)"), ("3", "Эпик (3)", "Epic (3)"))
+    res_sc = _opt_list(("65.000000", "65%", "65%"), ("75.000000", "75%", "75%"), ("85.000000", "85%", "85%"), ("100.000000", "100%", "100%"))
+
+    specs = [
+        ("shadows", "sg.ShadowQuality", "Тени (UE)", "Shadows (UE)", ue03,
+         {"performance": "0", "balanced": "0", "quality": "1", "auto": "0", "compatible": "0"}),
+        ("aa", "sg.AntiAliasingQuality", "Сглаживание (AA)", "Anti-Aliasing", ue03,
+         {"performance": "0", "balanced": "0", "quality": "1", "auto": "0", "compatible": "0"}),
+        ("postprocess", "sg.PostProcessQuality", "Постобработка", "Post-Process", ue03,
+         {"performance": "0", "balanced": "1", "quality": "1", "auto": "0", "compatible": "0"}),
+        ("particles", "sg.EffectsQuality", "Эффекты / Частицы", "Effects Quality", ue03,
+         {"performance": "0", "balanced": "1", "quality": "1", "auto": "1", "compatible": "0"}),
+        ("foliage", "sg.FoliageQuality", "Растительность", "Foliage Quality", ue03,
+         {"performance": "0", "balanced": "0", "quality": "1", "auto": "0", "compatible": "0"}),
+        ("textures", "sg.TextureQuality", "Текстуры", "Texture Quality", ue03,
+         {"performance": "1", "balanced": "2", "quality": "2", "auto": "2", "compatible": "1"}),
+        ("distance", "sg.ViewDistanceQuality", "Дальность прорисовки", "View Distance", ue03,
+         {"performance": "0", "balanced": "1", "quality": "2", "auto": "1", "compatible": "0"}),
+        ("reflections", "sg.ReflectionQuality", "Отражения", "Reflections", ue03,
+         {"performance": "0", "balanced": "0", "quality": "1", "auto": "0", "compatible": "0"}),
+        ("res_scale", "sg.ResolutionQuality", "Масштаб рендера", "Resolution Scale", res_sc,
+         {"performance": "75.000000", "balanced": "85.000000", "quality": "100.000000", "auto": "85.000000", "compatible": "75.000000"}),
+    ]
+    points = []
+    for pid, key, lru, len_, opts, rec in specs:
+        if key in txt or pid in ("shadows", "aa", "postprocess", "particles", "textures"):
+            cur = _get(key, rec["balanced"])
+            if pid == "res_scale":
+                try:
+                    fv = float(cur)
+                    cur = "65.000000" if fv <= 70 else ("75.000000" if fv <= 80 else ("85.000000" if fv <= 92 else "100.000000"))
+                except ValueError:
+                    cur = "100.000000"
+            elif cur not in [o["value"] for o in opts]:
+                cur = opts[min(len(opts) - 1, max(0, int(float(cur)) if cur.replace(".", "").isdigit() else 1))]["value"]
+            points.append({"id": pid, "key": key, "label_ru": lru, "label_en": len_, "options": opts, "current": cur, "rec": rec})
+
+    return {
+        "found": True,
+        "adapter": "unreal_ini",
+        "adapter_label_ru": "Unreal Engine (GameUserSettings.ini)",
+        "adapter_label_en": "Unreal Engine (GameUserSettings.ini)",
+        "file": str(cfg_file),
+        "file_short": _short_cfg_label(cfg_file),
+        "has_backup": _backup_path_for(cfg_file).is_file(),
+        "points": points,
+    }
+
+
+def _unreal_apply(info: Dict[str, Any], values: Dict[str, str], resolution: str) -> str:
+    cfg_file = Path(info["file"])
+    _ensure_backup(cfg_file)
+    txt = cfg_file.read_text(encoding="utf-8", errors="ignore")
+
+    def _set_ini(text: str, section: str, key: str, val: str) -> str:
+        pat = re.compile(rf"(?m)^(\s*){re.escape(key)}\s*=\s*[^\r\n]*")
+        if pat.search(text):
+            return pat.sub(lambda m: f"{m.group(1)}{key}={val}", text, count=1)
+        if section in text:
+            return text.replace(section, f"{section}\n{key}={val}", 1)
+        return text.rstrip() + f"\n\n{section}\n{key}={val}\n"
+
+    if "x" in resolution:
+        try:
+            w, h = map(int, resolution.split("x", 1))
+            txt = _set_ini(txt, "[/Script/Engine.GameUserSettings]", "ResolutionSizeX", str(w))
+            txt = _set_ini(txt, "[/Script/Engine.GameUserSettings]", "ResolutionSizeY", str(h))
+        except ValueError:
+            pass
+    changed = 0
+    for pt in info["points"]:
+        pid = pt["id"]
+        if pid in values:
+            txt = _set_ini(txt, "[ScalabilityGroups]", pt["key"], str(values[pid]))
+            changed += 1
+    cfg_file.write_text(txt, encoding="utf-8")
+    _chown_armada(cfg_file)
+    return f"GameUserSettings.ini patched ({changed} UE groups)"
+
+
+def _infer_generic_options(raw_val: str, effect_spec: Dict[str, Any]) -> Tuple[List[Dict[str, str]], Dict[str, str], str]:
+    """Infer safe value vocabulary & mode targets from a discovered config value (NVIDIA heuristic style)."""
+    s = raw_val.strip().strip('"').strip("'")
+    low = s.lower()
+
+    if low in ("true", "false"):
+        t, f = ("TRUE", "FALSE") if s.isupper() else (("True", "False") if s[0].isupper() else ("true", "false"))
+        opts = _opt_list((f, "Выкл", "Off"), (t, "Вкл", "On"))
+        if effect_spec["perf"] in ("off", "min"):
+            rec = {"performance": f, "balanced": f, "quality": t if effect_spec["qual"] == "on" else f, "auto": f, "compatible": f}
+        else:
+            rec = {"performance": f, "balanced": t, "quality": t, "auto": t, "compatible": f}
+        return opts, rec, s
+
+    if low in ("on", "off"):
+        t, f = ("ON", "OFF") if s.isupper() else (("On", "Off") if s[0].isupper() else ("on", "off"))
+        opts = _opt_list((f, "Выкл", "Off"), (t, "Вкл", "On"))
+        rec = {"performance": f, "balanced": f, "quality": t if effect_spec["qual"] == "on" else f, "auto": f, "compatible": f}
+        return opts, rec, s
+
+    if low in ("disable", "disabled", "none", "low", "medium", "med", "high", "ultra", "veryhigh"):
+        upper = s.isupper()
+        title = s[0].isupper() and not upper
+        def _fmt(w: str) -> str:
+            return w.upper() if upper else (w.capitalize() if title else w)
+        opts = _opt_list(
+            (_fmt("low"), "Низк", "Low"),
+            (_fmt("medium"), "Средн", "Medium"),
+            (_fmt("high"), "Высок", "High"),
+        )
+        if low in ("disable", "disabled", "none") or effect_spec["perf"] == "off":
+            off_tok = s if low in ("disable", "disabled", "none") else _fmt("low")
+            if off_tok not in [o["value"] for o in opts]:
+                opts = [{"value": off_tok, "label_ru": "Выкл", "label_en": "Off"}] + opts
+        p_val = opts[0]["value"]
+        b_val = opts[min(1, len(opts) - 1)]["value"]
+        q_val = opts[min(2, len(opts) - 1)]["value"]
+        if effect_spec["id"] == "textures":
+            rec = {"performance": b_val, "balanced": q_val, "quality": q_val, "auto": q_val, "compatible": b_val}
+        else:
+            rec = {"performance": p_val, "balanced": b_val, "quality": q_val, "auto": b_val, "compatible": p_val}
+        cur = s if s in [o["value"] for o in opts] else b_val
+        return opts, rec, cur
+
+    if re.match(r"^-?\d+$", s):
+        iv = int(s)
+        if effect_spec["perf"] == "off" or iv in (0, 1):
+            if iv <= 1:
+                opts = _opt_list(("0", "Выкл (0)", "Off (0)"), ("1", "Вкл (1)", "On (1)"))
+                rec = {"performance": "0", "balanced": "0", "quality": "1" if effect_spec["qual"] in ("on", "mid") else "0", "auto": "0", "compatible": "0"}
+                return opts, rec, str(iv)
+        top = max(2, min(4, iv))
+        labels_ru = ["Выкл / Мин", "Низк", "Средн", "Высок", "Ультра"]
+        labels_en = ["Off / Min", "Low", "Medium", "High", "Ultra"]
+        opts = [{"value": str(i), "label_ru": f"{labels_ru[i]} ({i})", "label_en": f"{labels_en[i]} ({i})"} for i in range(top + 1)]
+        p_v = "0" if effect_spec["id"] != "textures" else str(min(1, top))
+        b_v = str(min(1, top)) if effect_spec["perf"] != "off" else "0"
+        q_v = str(min(2, top)) if effect_spec["perf"] != "off" else ("1" if effect_spec["qual"] == "on" else "0")
+        rec = {"performance": p_v, "balanced": b_v, "quality": q_v, "auto": b_v, "compatible": p_v}
+        return opts, rec, str(min(top, max(0, iv)))
+
+    return [], {}, s
+
+
+def _generic_heuristic_discover(appid: str, install_dir: str, game_name: str = "") -> Optional[Dict[str, Any]]:
+    """NVIDIA-style universal config discovery for ANY unknown or newly installed Steam game."""
+    steam_root = _find_steam_root()
+    pfx_user = steam_root / f"steamapps/compatdata/{appid}/pfx/drive_c/users/steamuser"
+    roots: List[Tuple[Path, int]] = []
+    if pfx_user.is_dir():
+        for rel in ("AppData/Local", "AppData/LocalLow", "AppData/Roaming", "Documents/My Games", "Documents"):
+            p = pfx_user / rel
+            if p.is_dir():
+                roots.append((p, 4))
+    if install_dir and Path(install_dir).is_dir():
+        roots.append((Path(install_dir), 2))
+
+    skip_dirs = {"microsoft", "windows", "valve", "steam", "shader", "cache", "temp", "logs", "crash", "nvidia", "amd", "intel", "wine"}
+    skip_files = {"steam_emu", "steam_settings", "desktop.ini", "manifest", "package.json", "tsconfig.json", "log"}
+    exts = {".ini", ".cfg", ".xml", ".json"}
+
+    best_file: Optional[Path] = None
+    best_points: List[Dict[str, Any]] = []
+    best_fmt = "ini"
+    best_score = 0
+
+    candidates: List[Path] = []
+    for root, max_depth in roots:
+        for dp, dnames, fnames in os.walk(root):
+            rel_parts = Path(dp).relative_to(root).parts
+            if len(rel_parts) >= max_depth:
+                dnames[:] = []
+            dnames[:] = [d for d in dnames if d.lower() not in skip_dirs and not d.startswith(".")]
+            for fn in fnames:
+                low = fn.lower()
+                if Path(low).suffix not in exts:
+                    continue
+                if any(sf in low for sf in skip_files) or low.endswith(".orig.bak"):
+                    continue
+                fp = Path(dp) / fn
+                try:
+                    sz = fp.stat().st_size
+                except OSError:
+                    continue
+                if 24 <= sz <= 262_144:
+                    candidates.append(fp)
+                    if len(candidates) >= 60:
+                        break
+            if len(candidates) >= 60:
+                break
+
+    for fp in candidates:
+        try:
+            raw = fp.read_bytes()
+            enc = "utf-16" if raw.startswith((b"\xff\xfe", b"\xfe\xff")) or b"\x00<\x00" in raw[:120] else "utf-8"
+            txt = raw.decode(enc, errors="ignore")
+        except OSError:
+            continue
+
+        ext = fp.suffix.lower()
+        found_pts: List[Dict[str, Any]] = []
+        used_ids: set[str] = set()
+
+        for spec in CANONICAL_EFFECTS:
+            if spec["id"] in used_ids:
+                continue
+            matched = None
+            fmt = "ini"
+            if ext == ".xml":
+                for pat in spec["patterns"]:
+                    m = re.search(rf"<([A-Za-z0-9_.-]*(?:{pat})[A-Za-z0-9_.-]*)>\s*([A-Za-z0-9_.-]+)\s*</\1>", txt, re.I)
+                    if m:
+                        matched = (m.group(1), m.group(2))
+                        fmt = "xml"
+                        break
+            elif ext == ".json":
+                for pat in spec["patterns"]:
+                    m = re.search(rf'"([A-Za-z0-9_.-]*(?:{pat})[A-Za-z0-9_.-]*)"\s*:\s*(true|false|-?\d+|"[A-Za-z0-9_.-]+")', txt, re.I)
+                    if m:
+                        matched = (m.group(1), m.group(2))
+                        fmt = "json"
+                        break
+            else:
+                for pat in spec["patterns"]:
+                    m = re.search(rf"(?im)^\s*([A-Za-z0-9_.-]*(?:{pat})[A-Za-z0-9_.-]*)\s*=\s*([A-Za-z0-9_.-]+)\b", txt)
+                    if m:
+                        matched = (m.group(1), m.group(2))
+                        fmt = "ini"
+                        break
+            if not matched:
+                continue
+            key_name, raw_val = matched
+            opts, rec, cur = _infer_generic_options(raw_val, spec)
+            if not opts:
+                continue
+            used_ids.add(spec["id"])
+            found_pts.append({
+                "id": spec["id"],
+                "key": key_name,
+                "label_ru": f"{spec['label_ru']} ({key_name})",
+                "label_en": f"{spec['label_en']} ({key_name})",
+                "options": opts,
+                "current": cur,
+                "rec": rec,
+                "raw_quoted": raw_val.startswith('"'),
+                "fmt": fmt,
+            })
+
+        score = len(found_pts) * 10 + (4 if any(w in fp.name.lower() for w in ("graphic", "video", "option", "setting", "config")) else 0)
+        if len(found_pts) >= 2 and score > best_score:
+            best_score = score
+            best_file = fp
+            best_points = found_pts
+            best_fmt = ext.lstrip(".")
+
+    if not best_file:
+        return None
+    return {
+        "found": True,
+        "adapter": "generic_heuristic",
+        "adapter_label_ru": f"Авто-сканер конфига ({best_file.name})",
+        "adapter_label_en": f"Auto Config Scanner ({best_file.name})",
+        "file": str(best_file),
+        "file_short": _short_cfg_label(best_file),
+        "format": best_fmt,
+        "has_backup": _backup_path_for(best_file).is_file(),
+        "points": best_points,
+    }
+
+
+def _generic_heuristic_apply(info: Dict[str, Any], values: Dict[str, str], resolution: str) -> str:
+    cfg_file = Path(info["file"])
+    _ensure_backup(cfg_file)
+    raw = cfg_file.read_bytes()
+    enc = "utf-16" if raw.startswith((b"\xff\xfe", b"\xfe\xff")) or b"\x00<\x00" in raw[:120] else "utf-8"
+    txt = raw.decode(enc, errors="ignore")
+    changed = 0
+    for pt in info["points"]:
+        pid = pt["id"]
+        if pid not in values:
+            continue
+        k = pt["key"]
+        v = str(values[pid])
+        fmt = pt.get("fmt", info.get("format", "ini"))
+        if fmt == "xml":
+            txt, n = re.subn(rf"<{re.escape(k)}>[^<]*</{re.escape(k)}>", f"<{k}>{v}</{k}>", txt, count=1)
+        elif fmt == "json":
+            rep = f'"{v}"' if pt.get("raw_quoted") else v
+            txt, n = re.subn(rf'("{re.escape(k)}"\s*:\s*)(?:true|false|-?\d+|"[^"]*")', lambda m: f"{m.group(1)}{rep}", txt, count=1)
+        else:
+            txt, n = re.subn(rf"(?m)^(\s*{re.escape(k)}\s*=\s*)([A-Za-z0-9_.-]+)(.*)$", lambda m: f"{m.group(1)}{v}{m.group(3)}", txt, count=1)
+        if n > 0:
+            changed += 1
+    cfg_file.write_bytes(txt.encode(enc))
+    _chown_armada(cfg_file)
+    return f"{cfg_file.name} patched ({changed} interaction points)"
+
+
+def discover_game_configs(appid: str, install_dir: str = "", game_name: str = "") -> Dict[str, Any]:
+    """Discover graphics config file & NVIDIA-style interaction points for any Steam AppID."""
+    aid = str(appid)
+    if not install_dir:
+        for g in scan_installed_games():
+            if g["appid"] == aid:
+                install_dir = g["install_dir"]
+                game_name = game_name or g["name"]
+                break
+
+    for probe_fn in (
+        lambda: _flatout_discover(aid, install_dir) if aid == "12360" or "flatout" in game_name.lower() else None,
+        lambda: _fromsoft_discover(aid),
+        lambda: _factorio_discover(aid),
+        lambda: _unreal_discover(aid, install_dir),
+        lambda: _generic_heuristic_discover(aid, install_dir, game_name),
+    ):
+        try:
+            res = probe_fn()
+            if res and res.get("found"):
+                return res
+        except Exception:
+            continue
+
+    return {
+        "found": False,
+        "adapter": "none",
+        "adapter_label_ru": "Конфиг графики ещё не создан",
+        "adapter_label_en": "Graphics config not created yet",
+        "file": "",
+        "file_short": "",
+        "has_backup": False,
+        "points": [],
+        "hint_ru": "Запустите игру хотя бы 1 раз — движок создаст конфиг, и эффекты появятся здесь автоматически. Разрешение Steam, Proton, FEX и DXVK уже оптимизируются!",
+        "hint_en": "Launch the game once so it creates its config file — graphics effects will appear here automatically. Steam resolution, Proton, FEX & DXVK are already optimized!",
+    }
+
+
+def apply_ingame_effects(
+    appid: str,
+    resolution: str,
+    mode: str,
+    manual_effects: Optional[Dict[str, str]] = None,
+    install_dir: str = "",
+    game_name: str = "",
+) -> Optional[str]:
+    info = discover_game_configs(appid, install_dir=install_dir, game_name=game_name)
+    if not info.get("found"):
+        return None
+    eff_mode = mode if mode in ("performance", "balanced", "quality", "auto", "compatible") else "balanced"
+    values: Dict[str, str] = {}
+    for pt in info.get("points", []):
+        rec_map = pt.get("rec") or {}
+        if manual_effects and pt["id"] in manual_effects and manual_effects[pt["id"]] != "auto":
+            values[pt["id"]] = str(manual_effects[pt["id"]])
+        elif eff_mode in rec_map:
+            values[pt["id"]] = str(rec_map[eff_mode])
+
+    if not values:
+        return None
+    adapter = info.get("adapter")
+    if adapter == "flatout_cfg":
+        return _flatout_apply(info, values, resolution)
+    if adapter == "fromsoft_xml":
+        return _fromsoft_apply(info, values, resolution)
+    if adapter == "factorio_ini":
+        return _factorio_apply(info, values, resolution)
+    if adapter == "unreal_ini":
+        return _unreal_apply(info, values, resolution)
+    if adapter == "generic_heuristic":
+        return _generic_heuristic_apply(info, values, resolution)
+    return None
+
+
 def analyze_game(appid: str, name: str = "", install_dir: str = "", size_gb: float = 0.0, force_scan: bool = False) -> Dict[str, Any]:
     hw = probe_hardware()
     if not install_dir:
@@ -592,17 +1511,12 @@ def analyze_game(appid: str, name: str = "", install_dir: str = "", size_gb: flo
     main_bin = cached.get("main_bin") or {"file": "", "arch": "unknown", "apis": [], "size_mb": 0.0}
     files_lower = set(cached.get("markers") or [])
 
-    # Detect Engine
     engine = curated.get("engine") or "Generic"
     x87_full = bool(curated.get("x87_full", False))
-    dotnet_wx = False
-    has_eac = False
-    if "coreclr.dll" in files_lower or "hostfxr.dll" in files_lower:
-        dotnet_wx = True
+    dotnet_wx = "coreclr.dll" in files_lower or "hostfxr.dll" in files_lower
     if "install_pspc_sdk_runtime.bat" in files_lower:
         x87_full = True
-    if any(f.startswith("start_protected_game") or "easyanticheat" in f for f in files_lower):
-        has_eac = True
+    has_eac = any(f.startswith("start_protected_game") or "easyanticheat" in f for f in files_lower)
 
     if engine == "Generic":
         if "gamedataebl.bdt" in files_lower or "darksoulsii.exe" in files_lower or "darksoulsiii.exe" in files_lower:
@@ -634,7 +1548,6 @@ def analyze_game(appid: str, name: str = "", install_dir: str = "", size_gb: flo
         elif "opengl" in main_bin["apis"]:
             engine = "OpenGL"
 
-    # Primary Graphics API
     api = curated.get("api")
     if not api:
         if main_bin["apis"]:
@@ -646,7 +1559,6 @@ def analyze_game(appid: str, name: str = "", install_dir: str = "", size_gb: flo
         else:
             api = "d3d11" if main_bin["arch"].startswith("win") else "opengl"
 
-    # Workload class heuristic
     workload = curated.get("workload")
     if not workload:
         if main_bin["arch"] == "linux_arm64":
@@ -658,7 +1570,6 @@ def analyze_game(appid: str, name: str = "", install_dir: str = "", size_gb: flo
         else:
             workload = "medium_3d"
 
-    # Check live Steam state & conflicts
     vdf = _read_steam_vdf_state(str(appid))
     conflicts: List[Dict[str, str]] = []
     if not hw["has_vela_npu"] and (vdf["vela_sgsr3"] or "VELA_NPUSR=1" in vdf["launch_options"]):
@@ -675,7 +1586,6 @@ def analyze_game(appid: str, name: str = "", install_dir: str = "", size_gb: flo
             "ru": "GAMESCOPE_WSI_FORCE_BYPASS=1 отключает UBWC-сжатие и утяжеляет композитор Gamescope",
             "en": "GAMESCOPE_WSI_FORCE_BYPASS=1 bypasses UBWC tiling and doubles Gamescope GPU cost",
         })
-    # Check if game-tweaks.json or Auto-Optimizer launch hook already neutralizes Aparejo's MangoHud
     mh_mitigated = False
     try:
         if GAME_TWEAKS_PATH.is_file():
@@ -724,12 +1634,28 @@ def analyze_game(appid: str, name: str = "", install_dir: str = "", size_gb: flo
 
 
 # ---------------------------------------------------------------------------
-# Recommendation & Plan Synthesizer
+# Recommendation & Plan Synthesizer (with Full Manual Overrides)
 # ---------------------------------------------------------------------------
+def _merge_dxvk_config(base_cfg: str, updates: Dict[str, Optional[str]]) -> str:
+    pairs: Dict[str, str] = {}
+    for item in base_cfg.split(";"):
+        item = item.strip()
+        if "=" in item:
+            k, v = item.split("=", 1)
+            pairs[k.strip()] = v.strip()
+    for k, v in updates.items():
+        if v is None:
+            pairs.pop(k, None)
+        else:
+            pairs[k] = v
+    return ";".join(f"{k}={v}" for k, v in pairs.items())
+
+
 def build_plan(analysis: Dict[str, Any], cfg: Dict[str, Any], mode_override: Optional[str] = None) -> Dict[str, Any]:
     hw = probe_hardware()
     appid = str(analysis["appid"])
     gcfg = cfg.get("games", {}).get(appid, {})
+    manual = sanitize_manual(gcfg.get("manual"))
     mode = mode_override or gcfg.get("mode") or cfg.get("default_mode", "auto")
     if mode not in VALID_MODES:
         mode = "auto"
@@ -740,9 +1666,12 @@ def build_plan(analysis: Dict[str, Any], cfg: Dict[str, Any], mode_override: Opt
             "mode": "off",
             "compat_tool": analysis.get("current_compat", ""),
             "fex_profile": "fast",
+            "cores": "big",
             "resolution": "native",
+            "steam_res_override": False,
             "gs_filter": None,
             "env": {},
+            "manual": manual,
             "summary_ru": "Автооптимизация отключена для этой игры",
             "summary_en": "Auto-optimization disabled for this game",
         }
@@ -753,29 +1682,37 @@ def build_plan(analysis: Dict[str, Any], cfg: Dict[str, Any], mode_override: Opt
     workload = analysis["workload"]
     is_win = arch.startswith("win") or api in ("d3d8", "d3d9", "d3d10", "d3d11", "d3d12")
 
-    # 1. Optimal Proton selection
-    compat_tool = curated.get("prefer_proton")
-    if is_win and not compat_tool:
-        if mode == "compatible" and "armada-proton" in hw["protons"]:
-            compat_tool = "armada-proton"
-        elif hw["is_adreno_640"] and not hw["vk_storage_8bit"] and "proton_11-arm64" in hw["protons"]:
-            # Proven empirically on Adreno 640: Proton 11 DXVK 2.7.1 is 2.5x faster on GPU than Sarek 1.14.1,
-            # while DXVK 3.1.1 crashes without storageBuffer8BitAccess.
-            compat_tool = "proton_11-arm64"
-        elif "armada-proton" in hw["protons"]:
-            compat_tool = "armada-proton"
-        elif "proton_11-arm64" in hw["protons"]:
-            compat_tool = "proton_11-arm64"
-    elif not is_win:
+    # 1. Proton selection (manual override -> curated -> hardware auto)
+    if manual["compat_tool"] == "native":
         compat_tool = ""
+    elif manual["compat_tool"] != "auto":
+        compat_tool = manual["compat_tool"]
+    else:
+        compat_tool = curated.get("prefer_proton")
+        if is_win and not compat_tool:
+            if mode == "compatible" and "armada-proton" in hw["protons"]:
+                compat_tool = "armada-proton"
+            elif hw["is_adreno_640"] and not hw["vk_storage_8bit"] and "proton_11-arm64" in hw["protons"]:
+                compat_tool = "proton_11-arm64"
+            elif "armada-proton" in hw["protons"]:
+                compat_tool = "armada-proton"
+            elif "proton_11-arm64" in hw["protons"]:
+                compat_tool = "proton_11-arm64"
+        elif not is_win:
+            compat_tool = ""
 
-    # 2. Optimal FEX-Emu profile
-    if mode == "compatible" or analysis.get("x87_full"):
+    # 2. FEX-Emu profile
+    if manual["fex_profile"] != "auto":
+        fex_profile = manual["fex_profile"]
+    elif mode == "compatible" or analysis.get("x87_full"):
         fex_profile = "compatible" if mode == "compatible" else "default"
     else:
         fex_profile = curated.get("fex_profile", "fast")
 
-    # 3. Optimal target resolution (16:10 native 2560x1600 on Xiaomi Pad 5)
+    # 3. CPU Cores affinity
+    cores = manual["cores"] if manual["cores"] in ("big", "all") else "big"
+
+    # 4. Target resolution (16:10 native 2560x1600 on Xiaomi Pad 5)
     eff_mode = mode
     if eff_mode == "auto":
         eff_mode = "balanced" if workload != "heavy_3d" else "performance"
@@ -791,16 +1728,25 @@ def build_plan(analysis: Dict[str, Any], cfg: Dict[str, Any], mode_override: Opt
         resolution = curated.get("res_qual") or (
             "1600x1000" if workload == "heavy_3d" else ("1920x1200" if workload == "medium_3d" else "2560x1600")
         )
-    else:  # balanced / compatible
+    else:
         resolution = curated.get("res_bal") or (
             "1280x800" if workload == "heavy_3d" else ("1600x1000" if workload == "medium_3d" else "2560x1600")
         )
 
-    # 4. Build clean, verified environment variables
+    # Steam Resolution Override (universal Gamescope mode enforcement)
+    if manual["steam_res_override"] == "on":
+        steam_res_override = True
+    elif manual["steam_res_override"] == "off":
+        steam_res_override = False
+    else:
+        steam_res_override = bool(cfg.get("sync_steam_resolution", True)) and (resolution != "2560x1600")
+
+    # 5. Environment variables
     env: Dict[str, str] = {}
 
     if hw["is_adreno_640"]:
-        env["tu_override_uncached_as_cache_coherent"] = "false"
+        if manual["turnip_cache_fix"]:
+            env["tu_override_uncached_as_cache_coherent"] = "false"
         env["STEAM_LAUNCH_WRAPPER_RPO"] = "0"
         env["STEAM_LAUNCH_WRAPPER_FDM"] = "0"
         env["VK_LOADER_LAYERS_DISABLE"] = "VK_LAYER_VALVE_rpo,VK_LAYER_VALVE_fdm_injection"
@@ -815,39 +1761,40 @@ def build_plan(analysis: Dict[str, Any], cfg: Dict[str, Any], mode_override: Opt
 
     if is_win:
         env["PROTON_DISABLE_HIDRAW"] = HIDRAW_BLOCKLIST
-        if arch == "win32":
+        if manual["large_address_aware"] == "on" or (manual["large_address_aware"] == "auto" and arch == "win32"):
             env["WINE_LARGE_ADDRESS_AWARE"] = "1"
+        elif manual["large_address_aware"] == "off":
+            env["WINE_LARGE_ADDRESS_AWARE"] = "0"
 
-        # Compiler thread cap for 6 GB RAM + 4 Big/Prime cores
-        c_threads = 2 if hw["ram_mb"] <= 4500 else 3
+        c_threads = manual["compiler_threads"] if manual["compiler_threads"] > 0 else (2 if hw["ram_mb"] <= 4500 else 3)
+        lat = manual["max_frame_latency"] if manual["max_frame_latency"] > 0 else 1
+        pres = manual["present_mode"] if manual["present_mode"] != "auto" else curated.get("present_mode", "mailbox")
 
         if api == "d3d8":
             env["PROTON_DXVK_D3D8"] = "1"
 
         if api in ("d3d8", "d3d9"):
             if mode == "compatible":
-                dxvk_cfg = f"d3d9.floatEmulation=Strict;d3d9.deferSurfaceCreation=True;dxvk.numCompilerThreads={c_threads}"
+                base_dxvk = f"d3d9.floatEmulation=Strict;d3d9.deferSurfaceCreation=True;d3d9.maxFrameLatency={lat};dxvk.numCompilerThreads={c_threads}"
             else:
-                dxvk_cfg = curated.get(
-                    "dxvk_cfg",
-                    f"d3d9.maxFrameLatency=1;dxvk.numCompilerThreads={c_threads}",
-                )
-            env["DXVK_CONFIG"] = dxvk_cfg
-            env["MESA_VK_WSI_PRESENT_MODE"] = curated.get("present_mode", "mailbox")
-            if mode == "compatible" and compat_tool == "armada-proton":
-                env["PROTON_DXVK_SAREK"] = "1"
-                env["DXVK_ASYNC"] = "1"
+                base_dxvk = curated.get("dxvk_cfg", f"d3d9.maxFrameLatency=1;dxvk.numCompilerThreads={c_threads}")
+            upd: Dict[str, Optional[str]] = {
+                "d3d9.maxFrameLatency": str(lat),
+                "dxvk.numCompilerThreads": str(c_threads),
+            }
+            if manual["dxvk_float_emulation"] != "auto":
+                upd["d3d9.floatEmulation"] = manual["dxvk_float_emulation"]
+            env["DXVK_CONFIG"] = _merge_dxvk_config(base_dxvk, upd)
+            env["MESA_VK_WSI_PRESENT_MODE"] = pres
 
         elif api in ("d3d10", "d3d11"):
-            dxvk_cfg = curated.get(
-                "dxvk_cfg",
-                f"dxgi.maxFrameLatency=1;dxvk.numCompilerThreads={c_threads}",
-            )
-            env["DXVK_CONFIG"] = dxvk_cfg
-            env["MESA_VK_WSI_PRESENT_MODE"] = curated.get("present_mode", "mailbox")
-            if mode == "compatible" and compat_tool == "armada-proton":
-                env["PROTON_DXVK_SAREK"] = "1"
-                env["DXVK_ASYNC"] = "1"
+            base_dxvk = curated.get("dxvk_cfg", f"dxgi.maxFrameLatency=1;dxvk.numCompilerThreads={c_threads}")
+            upd = {
+                "dxgi.maxFrameLatency": str(lat),
+                "dxvk.numCompilerThreads": str(c_threads),
+            }
+            env["DXVK_CONFIG"] = _merge_dxvk_config(base_dxvk, upd)
+            env["MESA_VK_WSI_PRESENT_MODE"] = pres
 
         elif api == "d3d12":
             if hw["is_adreno_6xx"]:
@@ -856,10 +1803,21 @@ def build_plan(analysis: Dict[str, Any], cfg: Dict[str, Any], mode_override: Opt
             if hw["ram_mb"] <= 6500:
                 env["VKD3D_CONFIG"] = "no_upload_hvv"
             env["VKD3D_WORKER_THREAD_COUNT"] = str(c_threads)
-            env["MESA_VK_WSI_PRESENT_MODE"] = "mailbox"
+            env["MESA_VK_WSI_PRESENT_MODE"] = pres
 
         elif api == "opengl":
             env["mesa_glthread"] = "true"
+
+        # DXVK Async / Sarek override
+        if manual["dxvk_async"] == "on":
+            env["DXVK_ASYNC"] = "1"
+            if compat_tool == "armada-proton":
+                env["PROTON_DXVK_SAREK"] = "1"
+        elif manual["dxvk_async"] == "off":
+            env["DXVK_ASYNC"] = "0"
+        elif mode == "compatible" and compat_tool == "armada-proton" and api in ("d3d8", "d3d9", "d3d10", "d3d11"):
+            env["PROTON_DXVK_SAREK"] = "1"
+            env["DXVK_ASYNC"] = "1"
 
     if analysis.get("dotnet_wx"):
         env["DOTNET_EnableWriteXorExecute"] = "0"
@@ -869,18 +1827,26 @@ def build_plan(analysis: Dict[str, Any], cfg: Dict[str, Any], mode_override: Opt
     if isinstance(gcfg.get("custom_env"), dict):
         env.update({str(k): str(v) for k, v in gcfg["custom_env"].items() if v is not None})
 
-    # Gamescope filter: Linear (0) triggers Adreno 640 coalesced 32x4 fast path!
-    gs_filter = 0 if (cfg.get("prefer_coalesced_linear", True) and hw["has_gs_opt_layer"]) else None
+    # Gamescope filter: manual override or Linear (0) coalesced 32x4 fast path
+    if manual["gs_filter"] in (0, 1, 2, 3):
+        gs_filter: Optional[int] = int(manual["gs_filter"])
+    elif cfg.get("prefer_coalesced_linear", True) and hw["has_gs_opt_layer"]:
+        gs_filter = 0
+    else:
+        gs_filter = None
 
     return {
         "appid": appid,
         "mode": mode,
         "compat_tool": compat_tool or "",
         "fex_profile": fex_profile,
+        "cores": cores,
         "x87_full": bool(analysis.get("x87_full")),
         "resolution": resolution,
+        "steam_res_override": steam_res_override,
         "gs_filter": gs_filter,
         "env": env,
+        "manual": manual,
         "summary_ru": (
             f"{compat_tool or 'Native'} · FEX {fex_profile} · {resolution} · "
             f"{api.upper()} · {len(analysis.get('conflicts', []))} конфл."
@@ -977,7 +1943,6 @@ def _strip_harmful_launch_tokens(launch_opts: str, block_vela: bool) -> str:
     )
     tokens = launch_opts.split()
     kept = [t for t in tokens if not any(t.startswith(p) for p in drop_prefixes)]
-    # Remove orphan ENABLE_GAMESCOPE_WSI=1 if Vela injected it right before armada-game-launch
     if kept and kept[0] == "ENABLE_GAMESCOPE_WSI=1" and "/usr/libexec/armada/armada-game-launch" in kept:
         kept = kept[1:]
     out = " ".join(kept).strip()
@@ -986,112 +1951,51 @@ def _strip_harmful_launch_tokens(launch_opts: str, block_vela: bool) -> str:
     return out
 
 
-def _tune_ds2_graphics_xml(appid: str, resolution: str, mode: str) -> Optional[str]:
-    """Safely update Dark Souls II GraphicsConfig.xml (with automatic .orig.bak backup)."""
-    if appid not in ("236430", "335300") or "x" not in resolution:
-        return None
-    steam_root = _find_steam_root()
-    gcfg = steam_root / f"steamapps/compatdata/{appid}/pfx/drive_c/users/steamuser/AppData/Roaming/DarkSoulsII/GraphicsConfig.xml"
-    if not gcfg.is_file():
-        return None
-    try:
-        w_s, h_s = resolution.split("x", 1)
-        w, h = int(w_s), int(h_s)
-        bak = gcfg.with_suffix(".xml.orig.bak")
-        if not bak.is_file():
-            shutil.copy2(gcfg, bak)
-        xml = gcfg.read_bytes().decode("utf-16")
-        xml = re.sub(r"<Resolution-FullScreenWidth>\d+</Resolution-FullScreenWidth>", f"<Resolution-FullScreenWidth>{w}</Resolution-FullScreenWidth>", xml)
-        xml = re.sub(r"<Resolution-FullScreenHeight>\d+</Resolution-FullScreenHeight>", f"<Resolution-FullScreenHeight>{h}</Resolution-FullScreenHeight>", xml)
-        # Empirically tuned on Xiaomi Pad 5 (Adreno 640):
-        # - performance/auto: 1280x800, HIGH textures/models, shadows OFF -> locked 58-60 FPS
-        # - balanced:         1280x800, HIGH textures/models, LOW shadows -> 59 FPS (17.0 ms)
-        # - quality:          1600x1000, HIGH textures/models, LOW shadows -> 55-57 FPS
-        if mode == "quality":
-            presets = {
-                "TextureQuality": "HIGH",
-                "ShadowQuality": "LOW",
-                "EffectsQuality": "MEDIUM",
-                "AnisotropicFiltering": "LOW",
-                "WaterSurfaceQuality": "MEDIUM",
-                "High-qualityCharacterRendering": "MEDIUM",
-                "ModelQuality": "HIGH",
-                "Antialiasing": "OFF",
-                "MotionBlur": "OFF",
-                "CameraMotionBlur": "OFF",
-                "DepthOfField": "OFF",
-                "SSAO": "OFF",
-            }
-        elif mode in ("auto", "balanced"):
-            presets = {
-                "TextureQuality": "HIGH",
-                "ShadowQuality": "LOW",
-                "EffectsQuality": "LOW",
-                "AnisotropicFiltering": "LOW",
-                "WaterSurfaceQuality": "LOW",
-                "High-qualityCharacterRendering": "LOW",
-                "ModelQuality": "HIGH",
-                "Antialiasing": "OFF",
-                "MotionBlur": "OFF",
-                "CameraMotionBlur": "OFF",
-                "DepthOfField": "OFF",
-                "SSAO": "OFF",
-            }
-        else:  # performance / compatible
-            presets = {
-                "TextureQuality": "HIGH",
-                "ShadowQuality": "DISABLE",
-                "EffectsQuality": "LOW",
-                "AnisotropicFiltering": "LOW",
-                "WaterSurfaceQuality": "LOW",
-                "High-qualityCharacterRendering": "LOW",
-                "ModelQuality": "HIGH",
-                "Antialiasing": "OFF",
-                "MotionBlur": "OFF",
-                "CameraMotionBlur": "OFF",
-                "DepthOfField": "OFF",
-                "SSAO": "OFF",
-            }
-        for k, v in presets.items():
-            xml = re.sub(rf"<{k}>[^<]*</{k}>", f"<{k}>{v}</{k}>", xml)
-        gcfg.write_bytes(xml.encode("utf-16"))
-        if os.geteuid() == 0:
-            try:
-                os.chown(gcfg, 1000, 1000)
-                if bak.is_file():
-                    os.chown(bak, 1000, 1000)
-            except OSError:
-                pass
-        return f"GraphicsConfig.xml -> {w}x{h} ({mode})"
-    except Exception:
-        return None
-
-
 def apply_plan(
     appid: str,
     mode_override: Optional[str] = None,
     resolution_override: Optional[str] = None,
     apply_ingame_cfg: bool = True,
+    manual_override: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     cfg = load_config()
-    if mode_override is not None or resolution_override is not None:
-        gentry = dict(cfg.setdefault("games", {}).get(str(appid), {}))
+    aid = str(appid)
+    if mode_override is not None or resolution_override is not None or manual_override is not None:
+        gentry = dict(cfg.setdefault("games", {}).get(aid, {}))
         if mode_override is not None:
             gentry["mode"] = mode_override
         if resolution_override is not None:
             gentry["resolution"] = resolution_override
-        cfg["games"][str(appid)] = gentry
+        if manual_override is not None:
+            merged_m = sanitize_manual(gentry.get("manual"))
+            if isinstance(manual_override, dict):
+                eff_patch = manual_override.get("effects")
+                for k, v in manual_override.items():
+                    if k != "effects":
+                        merged_m[k] = v
+                if isinstance(eff_patch, dict):
+                    merged_m["effects"] = {str(ek): str(ev) for ek, ev in eff_patch.items() if ev is not None}
+            gentry["manual"] = sanitize_manual(merged_m)
+        cfg["games"][aid] = gentry
+        if aid not in cfg["seen_appids"] and aid.isdigit():
+            cfg["seen_appids"].append(aid)
         save_config(cfg)
 
-    analysis = analyze_game(appid)
+    analysis = analyze_game(aid)
     plan = build_plan(analysis, cfg, mode_override=mode_override)
     hw = probe_hardware()
     actions: List[str] = []
 
     if plan["mode"] == "off":
-        return {"ok": True, "analysis": analysis, "plan": plan, "actions": ["auto-opt disabled"]}
+        return {
+            "ok": True,
+            "analysis": analysis,
+            "plan": plan,
+            "ingame_config": discover_game_configs(aid, analysis["install_dir"], analysis["name"]),
+            "actions": ["auto-opt disabled"],
+        }
 
-    # 1. Update /etc/armada/game-tweaks.json safely (preserving global & all other games)
+    # 1. Update /etc/armada/game-tweaks.json safely
     try:
         tweaks = json.loads(GAME_TWEAKS_PATH.read_text(encoding="utf-8")) if GAME_TWEAKS_PATH.is_file() else {}
     except Exception:
@@ -1099,13 +2003,20 @@ def apply_plan(
     if not isinstance(tweaks, dict):
         tweaks = {}
     games_map = tweaks.setdefault("games", {})
-    prev_game = dict(games_map.get(str(appid), {})) if isinstance(games_map.get(str(appid)), dict) else {}
+    prev_game = dict(games_map.get(aid, {})) if isinstance(games_map.get(aid), dict) else {}
     prev_env = dict(prev_game.get("env", {})) if isinstance(prev_game.get("env"), dict) else {}
+    # Replace managed env keys cleanly so turning off turnip_cache_fix / DXVK_ASYNC takes effect
+    for managed_k in (
+        "DXVK_CONFIG", "MESA_VK_WSI_PRESENT_MODE", "DXVK_ASYNC", "PROTON_DXVK_SAREK",
+        "WINE_LARGE_ADDRESS_AWARE", "tu_override_uncached_as_cache_coherent",
+        "VELA_LAUNCH_DONE", "VELA_NPUSR", "GAMESCOPE_WSI_FORCE_BYPASS", "MANGOHUD",
+    ):
+        prev_env.pop(managed_k, None)
     prev_env.update(plan["env"])
 
     prev_game["enabled"] = True
     prev_game["name"] = analysis["name"]
-    prev_game["cores"] = "big"
+    prev_game["cores"] = plan.get("cores", "big")
     prev_game["fexProfile"] = plan["fex_profile"]
     if plan.get("x87_full"):
         prev_game["fexConfig"] = {
@@ -1120,15 +2031,17 @@ def apply_plan(
         prev_game.pop("fexConfig", None)
     if plan["compat_tool"]:
         prev_game["steamCompatTool"] = plan["compat_tool"]
+    else:
+        prev_game.pop("steamCompatTool", None)
     prev_game["env"] = prev_env
-    games_map[str(appid)] = prev_game
+    games_map[aid] = prev_game
 
     try:
         tmp = GAME_TWEAKS_PATH.with_suffix(".tmp")
         tmp.write_text(json.dumps(tweaks, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         os.replace(tmp, GAME_TWEAKS_PATH)
         os.chmod(GAME_TWEAKS_PATH, 0o644)
-        actions.append(f"game-tweaks.json updated (fex={plan['fex_profile']})")
+        actions.append(f"game-tweaks.json (fex={plan['fex_profile']}, cores={prev_game['cores']})")
     except OSError as exc:
         actions.append(f"game-tweaks.json skipped: {exc}")
 
@@ -1139,42 +2052,62 @@ def apply_plan(
                 try:
                     vd = json.loads(vp.read_text(encoding="utf-8"))
                     sgsr = vd.get("sgsr3")
-                    if isinstance(sgsr, list) and str(appid) in sgsr:
-                        vd["sgsr3"] = [x for x in sgsr if str(x) != str(appid)]
+                    if isinstance(sgsr, list) and aid in sgsr:
+                        vd["sgsr3"] = [x for x in sgsr if str(x) != aid]
                         vp.write_text(json.dumps(vd, indent=2) + "\n", encoding="utf-8")
-                        if os.geteuid() == 0:
-                            os.chown(vp, 1000, 1000)
+                        _chown_armada(vp)
                         actions.append("removed from Vela GPU-fallback sgsr3 list")
                 except Exception:
                     pass
                 break
 
-    # 3. Clean harmful Vela LaunchOptions & apply optimal Proton via Steam CEF live!
-    if cfg.get("sync_steam_compat", True) and plan["compat_tool"]:
-        _cef_eval(f'SteamClient.Apps.SpecifyCompatTool({int(appid)}, {json.dumps(plan["compat_tool"])}, "", 250)', 11)
-        actions.append(f"Steam compat tool -> {plan['compat_tool']}")
+    # 3. Sync Proton + clean LaunchOptions + universal Steam Resolution Override via Steam CEF
+    if aid.isdigit():
+        if cfg.get("sync_steam_compat", True) and plan["compat_tool"]:
+            _cef_eval(f'SteamClient.Apps.SpecifyCompatTool({int(aid)}, {json.dumps(plan["compat_tool"])}, "", 250)', 11)
+            actions.append(f"Steam compat -> {plan['compat_tool']}")
 
-    cleaned_lo = _strip_harmful_launch_tokens(
-        analysis.get("current_launch_options", ""),
-        block_vela=(cfg.get("block_vela_without_npu", True) and not hw["has_vela_npu"]),
-    )
-    if cleaned_lo != analysis.get("current_launch_options", ""):
-        _cef_eval(f'SteamClient.Apps.SetAppLaunchOptions({int(appid)}, {json.dumps(cleaned_lo)})', 12)
-        actions.append("cleaned LaunchOptions (removed Vela GPU fallback / WSI bypass)")
+        cleaned_lo = _strip_harmful_launch_tokens(
+            analysis.get("current_launch_options", ""),
+            block_vela=(cfg.get("block_vela_without_npu", True) and not hw["has_vela_npu"]),
+        )
+        if cleaned_lo != analysis.get("current_launch_options", ""):
+            _cef_eval(f'SteamClient.Apps.SetAppLaunchOptions({int(aid)}, {json.dumps(cleaned_lo)})', 12)
+            actions.append("cleaned LaunchOptions (removed Vela / WSI bypass)")
 
-    # 4. Gamescope coalesced 32x4 Linear filter
+        if plan.get("steam_res_override") and "x" in str(plan.get("resolution", "")):
+            res_s = str(plan["resolution"])
+            _cef_eval(
+                f'(SteamClient.Apps.SetAppResolutionOverride({int(aid)}, {json.dumps(res_s)}), '
+                f'SteamClient.Apps.ToggleOverrideResolutionForInternalDisplay({int(aid)}, true))',
+                13,
+            )
+            actions.append(f"Steam resolution override -> {res_s}")
+        elif plan["manual"].get("steam_res_override") == "off" or plan.get("resolution") == "2560x1600":
+            _cef_eval(f'SteamClient.Apps.SetAppResolutionOverride({int(aid)}, "Default")', 13)
+    else:
+        cleaned_lo = analysis.get("current_launch_options", "")
+
+    # 4. Gamescope scaling filter
     if plan["gs_filter"] is not None:
         _apply_gamescope_filter(int(plan["gs_filter"]))
-        actions.append(f"Gamescope scaling filter -> Linear (32x4 coalesced)")
+        flt_names = {0: "Linear (32x4)", 1: "Nearest", 2: "FSR", 3: "NIS"}
+        actions.append(f"Gamescope scaler -> {flt_names.get(int(plan['gs_filter']), plan['gs_filter'])}")
 
-    # 5. Safe in-game config tuning (e.g. DS2 GraphicsConfig.xml with .orig.bak)
+    # 5. NVIDIA-style In-Game Config & Effects Patching (with automatic .orig.bak backup)
     if apply_ingame_cfg:
-        ig = _tune_ds2_graphics_xml(str(appid), plan["resolution"], plan["mode"])
+        ig = apply_ingame_effects(
+            aid,
+            resolution=plan["resolution"],
+            mode=plan["mode"],
+            manual_effects=plan["manual"].get("effects"),
+            install_dir=analysis["install_dir"],
+            game_name=analysis["name"],
+        )
         if ig:
             actions.append(ig)
 
-    # Re-analyze so returned conflicts reflect cleaned state (accounting for async Steam VDF flush)
-    fresh = analyze_game(appid)
+    fresh = analyze_game(aid)
     if cleaned_lo != analysis.get("current_launch_options", ""):
         fresh["current_launch_options"] = cleaned_lo
         fresh["conflicts"] = [
@@ -1187,28 +2120,31 @@ def apply_plan(
             fresh["conflicts"] = [c for c in fresh["conflicts"] if c.get("id") != "sarek_slower_gpu"]
     if cfg.get("block_aparejo_mangohud", True):
         fresh["conflicts"] = [c for c in fresh["conflicts"] if c.get("id") != "aparejo_double_mangohud"]
+
     return {
         "ok": True,
         "analysis": fresh,
         "plan": build_plan(fresh, cfg),
+        "ingame_config": discover_game_configs(aid, fresh["install_dir"], fresh["name"]),
         "actions": actions,
     }
 
 
 def restore_game(appid: str) -> Dict[str, Any]:
-    """Restore per-game auto-opt overrides and any backed-up in-game config (.orig.bak)."""
+    """Restore per-game overrides, Steam resolution override, and ANY backed-up in-game config (.orig.bak)."""
     actions: List[str] = []
+    aid = str(appid)
     cfg = load_config()
-    if str(appid) in cfg.get("games", {}):
-        cfg["games"].pop(str(appid), None)
+    if aid in cfg.get("games", {}):
+        cfg["games"].pop(aid, None)
         save_config(cfg)
         actions.append("cleared per-game auto-opt profile")
 
     try:
         if GAME_TWEAKS_PATH.is_file():
             tweaks = json.loads(GAME_TWEAKS_PATH.read_text(encoding="utf-8"))
-            if isinstance(tweaks.get("games"), dict) and str(appid) in tweaks["games"]:
-                tweaks["games"].pop(str(appid), None)
+            if isinstance(tweaks.get("games"), dict) and aid in tweaks["games"]:
+                tweaks["games"].pop(aid, None)
                 tmp = GAME_TWEAKS_PATH.with_suffix(".tmp")
                 tmp.write_text(json.dumps(tweaks, indent=2, sort_keys=True) + "\n", encoding="utf-8")
                 os.replace(tmp, GAME_TWEAKS_PATH)
@@ -1217,27 +2153,38 @@ def restore_game(appid: str) -> Dict[str, Any]:
     except Exception:
         pass
 
-    steam_root = _find_steam_root()
-    if str(appid) in ("236430", "335300"):
-        gcfg = steam_root / f"steamapps/compatdata/{appid}/pfx/drive_c/users/steamuser/AppData/Roaming/DarkSoulsII/GraphicsConfig.xml"
-        bak = gcfg.with_suffix(".xml.orig.bak")
-        if bak.is_file():
-            shutil.copy2(bak, gcfg)
-            if os.geteuid() == 0:
-                try:
-                    os.chown(gcfg, 1000, 1000)
-                except OSError:
-                    pass
-            actions.append("restored GraphicsConfig.xml from .orig.bak")
+    if aid.isdigit():
+        _cef_eval(f'SteamClient.Apps.SetAppResolutionOverride({int(aid)}, "Default")', 14)
+        actions.append("reset Steam resolution override -> Default")
 
-    fresh = analyze_game(appid)
-    return {"ok": True, "analysis": fresh, "plan": build_plan(fresh, cfg), "actions": actions}
+    ig = discover_game_configs(aid)
+    if ig.get("found") and ig.get("file"):
+        cfg_file = Path(ig["file"])
+        bak = _backup_path_for(cfg_file)
+        if bak.is_file():
+            shutil.copy2(bak, cfg_file)
+            _chown_armada(cfg_file)
+            actions.append(f"restored {cfg_file.name} from .orig.bak")
+
+    fresh = analyze_game(aid)
+    return {
+        "ok": True,
+        "analysis": fresh,
+        "plan": build_plan(fresh, cfg),
+        "ingame_config": discover_game_configs(aid, fresh["install_dir"], fresh["name"]),
+        "actions": actions,
+    }
 
 
 def optimize_all_games() -> Dict[str, Any]:
     results = []
+    cfg = load_config()
+    seen = set(cfg.get("seen_appids") or [])
     for g in scan_installed_games():
+        if g.get("state_flags", 4) != 4:
+            continue
         r = apply_plan(g["appid"])
+        seen.add(str(g["appid"]))
         results.append({
             "appid": g["appid"],
             "name": g["name"],
@@ -1246,7 +2193,64 @@ def optimize_all_games() -> Dict[str, Any]:
             "summary_en": r["plan"]["summary_en"],
             "actions": r["actions"],
         })
+    cfg = load_config()
+    cfg["seen_appids"] = sorted(seen)
+    save_config(cfg)
     return {"ok": True, "count": len(results), "results": results}
+
+
+def check_and_optimize_new_games(seed_only_if_empty: bool = False) -> Dict[str, Any]:
+    """
+    Detect newly installed Steam games (StateFlags == 4) and auto-optimize them.
+    Called periodically by the Decky backend watcher (~20s) and CLI `watch-new`.
+    """
+    cfg = load_config()
+    if not cfg.get("enabled", True) or not cfg.get("auto_optimize_new_games", True):
+        return {"ok": True, "optimized": []}
+
+    installed = [g for g in scan_installed_games() if g.get("state_flags", 4) == 4]
+    seen = set(cfg.get("seen_appids") or [])
+
+    # On first-ever run after upgrade, seed already-tuned or explicitly configured games
+    # so existing user choices are respected while genuinely new games auto-optimize.
+    if seed_only_if_empty and not seen:
+        try:
+            tw_games = set((json.loads(GAME_TWEAKS_PATH.read_text(encoding="utf-8")).get("games") or {}).keys())
+        except Exception:
+            tw_games = set()
+        cfg_games = set((cfg.get("games") or {}).keys())
+        seen = {g["appid"] for g in installed if g["appid"] in tw_games or g["appid"] in cfg_games}
+        if not seen:
+            # Seed current library on first startup only if we haven't tracked anything yet,
+            # so newly installed games going forward trigger automatically.
+            seen = {g["appid"] for g in installed}
+        cfg["seen_appids"] = sorted(seen)
+        save_config(cfg)
+        return {"ok": True, "seeded": len(seen), "optimized": []}
+
+    newly_optimized: List[Dict[str, Any]] = []
+    for g in installed:
+        aid = str(g["appid"])
+        if aid in seen:
+            continue
+        user_mode = (cfg.get("games") or {}).get(aid, {}).get("mode")
+        if user_mode == "off":
+            seen.add(aid)
+            continue
+        res = apply_plan(aid)
+        seen.add(aid)
+        newly_optimized.append({
+            "appid": aid,
+            "name": g["name"],
+            "actions": res.get("actions", []),
+        })
+
+    if newly_optimized or len(seen) != len(cfg.get("seen_appids") or []):
+        cfg = load_config()
+        cfg["seen_appids"] = sorted(seen)
+        save_config(cfg)
+
+    return {"ok": True, "optimized": newly_optimized}
 
 
 # ---------------------------------------------------------------------------
@@ -1294,7 +2298,6 @@ def _cpu_big_busy() -> Tuple[int, int]:
 
 
 def live_bottleneck_sample(duration_s: float = 0.65) -> Dict[str, Any]:
-    """Quick (<0.7s) non-intrusive measurement of active game (Proton or native Linux) vs Gamescope GPU & CPU."""
     game_pid = 0
     game_comm = ""
     game_appid = ""
@@ -1324,7 +2327,6 @@ def live_bottleneck_sample(duration_s: float = 0.65) -> Dict[str, Any]:
         if low.endswith(".exe"):
             candidates.append((2, p, comm, ""))
             continue
-        # Detect native Linux / FEX Steam games via SteamAppId / STEAM_COMPAT_APP_ID + active DRM client
         try:
             env_b = Path(f"/proc/{p}/environ").read_bytes()
             if b"SteamAppId=" in env_b or b"STEAM_COMPAT_APP_ID=" in env_b:
@@ -1337,7 +2339,6 @@ def live_bottleneck_sample(duration_s: float = 0.65) -> Dict[str, Any]:
             pass
 
     if candidates:
-        # Prefer active DRM game process with highest DRM usage or Windows .exe
         candidates.sort(key=lambda x: (x[0], _drm_gpu_ns(x[1])), reverse=True)
         _, game_pid, game_comm, game_appid = candidates[0]
 
@@ -1384,8 +2385,8 @@ def live_bottleneck_sample(duration_s: float = 0.65) -> Dict[str, Any]:
         diagnosis_en = f"High Gamescope compositor load ({gs_gpu_pct:.0f}% GPU) — switch scaler to Linear."
         bottleneck = "compositor"
     elif tot_gpu_pct >= 88.0:
-        diagnosis_ru = f"Упор в GPU ({tot_gpu_pct:.0f}% @ {gpu_mhz} МГц) — выберите режим «Макс FPS» (1280×800)."
-        diagnosis_en = f"GPU-bound ({tot_gpu_pct:.0f}% @ {gpu_mhz} MHz) — switch to Performance mode (1280x800)."
+        diagnosis_ru = f"Упор в GPU ({tot_gpu_pct:.0f}% @ {gpu_mhz} МГц) — выберите режим «Макс FPS» или снизьте эффекты."
+        diagnosis_en = f"GPU-bound ({tot_gpu_pct:.0f}% @ {gpu_mhz} MHz) — use Max FPS mode or lower in-game effects."
         bottleneck = "gpu"
     elif big_cpu_pct >= 80.0:
         diagnosis_ru = f"Упор в CPU/FEX (Big+Prime {big_cpu_pct:.0f}%) — убедитесь, что включён FEX Fast."
@@ -1429,7 +2430,6 @@ def emit_launch_exports(appid: str) -> int:
     if plan["mode"] == "off":
         return 0
 
-    # Apply Gamescope coalesced Linear filter non-blockingly if requested
     if plan["gs_filter"] is not None:
         try:
             _apply_gamescope_filter(int(plan["gs_filter"]))
@@ -1453,6 +2453,9 @@ def main() -> int:
     p_an = sub.add_parser("analyze", help="Analyze a specific Steam AppID")
     p_an.add_argument("appid")
 
+    p_cf = sub.add_parser("configs", help="Discover in-game graphics config interaction points for a Steam AppID")
+    p_cf.add_argument("appid")
+
     p_ap = sub.add_parser("apply", help="Apply optimal tweaks to a specific Steam AppID")
     p_ap.add_argument("appid")
     p_ap.add_argument("--mode", choices=VALID_MODES, default=None)
@@ -1463,6 +2466,7 @@ def main() -> int:
     p_rs.add_argument("appid")
 
     sub.add_parser("apply-all", help="Optimize all installed Steam games")
+    sub.add_parser("watch-new", help="Check for newly installed games and auto-optimize them")
     sub.add_parser("live", help="Sample live in-game GPU/CPU bottleneck telemetry")
 
     p_le = sub.add_parser("launch-env", help="Emit shell exports for armada_launch_plugins wrapper")
@@ -1477,13 +2481,24 @@ def main() -> int:
         out = []
         for g in scan_installed_games():
             an = analyze_game(g["appid"], g["name"], g["install_dir"], g["size_gb"])
-            out.append({"analysis": an, "plan": build_plan(an, cfg)})
+            out.append({
+                "analysis": an,
+                "plan": build_plan(an, cfg),
+                "ingame_config": discover_game_configs(g["appid"], g["install_dir"], g["name"]),
+            })
         print(json.dumps({"hardware": probe_hardware(), "games": out}, indent=2, ensure_ascii=False))
         return 0
     if args.cmd == "analyze":
         cfg = load_config()
         an = analyze_game(args.appid)
-        print(json.dumps({"analysis": an, "plan": build_plan(an, cfg)}, indent=2, ensure_ascii=False))
+        print(json.dumps({
+            "analysis": an,
+            "plan": build_plan(an, cfg),
+            "ingame_config": discover_game_configs(args.appid, an["install_dir"], an["name"]),
+        }, indent=2, ensure_ascii=False))
+        return 0
+    if args.cmd == "configs":
+        print(json.dumps(discover_game_configs(args.appid), indent=2, ensure_ascii=False))
         return 0
     if args.cmd == "apply":
         res = apply_plan(
@@ -1499,6 +2514,9 @@ def main() -> int:
         return 0
     if args.cmd == "apply-all":
         print(json.dumps(optimize_all_games(), indent=2, ensure_ascii=False))
+        return 0
+    if args.cmd == "watch-new":
+        print(json.dumps(check_and_optimize_new_games(seed_only_if_empty=False), indent=2, ensure_ascii=False))
         return 0
     if args.cmd == "live":
         print(json.dumps(live_bottleneck_sample(), indent=2, ensure_ascii=False))

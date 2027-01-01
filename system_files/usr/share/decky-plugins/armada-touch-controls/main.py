@@ -54,7 +54,7 @@ VALID_TP_MODES = ("dpad", "scroll", "mouse", "stick_l", "stick_r")
 VALID_KINDS = {
     "button", "pill", "key_rect", "stick_l", "stick_r", "dpad",
     "trigger_l", "trigger_r", "pedal_gas", "pedal_brake", "steer_l", "steer_r",
-    "steam_guide", "steam_qam", "mode_toggle",
+    "steam_guide", "steam_qam", "mode_toggle", "quick_hide",
     "trackpad_l", "trackpad_r", "aim_zone", "mouse_btn",
 }
 VALID_BINDS = {
@@ -273,6 +273,15 @@ def sanitize_controls(raw_controls: Any) -> List[Dict[str, Any]]:
             r = max(0.0, min(1.0, float(item.get("r", 0.0))))
             g = max(0.0, min(1.0, float(item.get("g", 0.0))))
             b = max(0.0, min(1.0, float(item.get("b", 0.0))))
+            alpha = float(item.get("alpha", 0.0) or 0.0)
+            if alpha < 0.20:
+                alpha = 0.0
+            elif alpha > 1.0:
+                alpha = 1.0
+            shape = int(item.get("shape", 0) or 0)
+            if shape not in (0, 1, 2):
+                shape = 0
+            toggle = bool(item.get("toggle", False))
         except (TypeError, ValueError):
             continue
         out.append({
@@ -280,6 +289,7 @@ def sanitize_controls(raw_controls: Any) -> List[Dict[str, Any]]:
             "nx": round(nx, 4), "ny": round(ny, 4),
             "nrx": round(nrx, 4), "nry": round(nry, 4),
             "accent": accent, "r": round(r, 3), "g": round(g, 3), "b": round(b, 3),
+            "alpha": round(alpha, 2), "shape": shape, "toggle": toggle,
         })
     return out
 
@@ -302,6 +312,9 @@ def parse_layout_pipe_file(path: Path) -> List[Dict[str, Any]]:
                 "nrx": float(parts[5]), "nry": float(parts[6]),
                 "accent": int(parts[7]) != 0,
                 "r": float(parts[8]), "g": float(parts[9]), "b": float(parts[10]),
+                "alpha": float(parts[11]) if len(parts) >= 12 else 0.0,
+                "shape": int(parts[12]) if len(parts) >= 13 else 0,
+                "toggle": (int(parts[13]) != 0) if len(parts) >= 14 else False,
             })
     except Exception:
         pass
@@ -317,7 +330,8 @@ def write_layout_pipe_file(path: Path, controls: List[Dict[str, Any]]) -> bool:
         lines.append(
             f"{c['kind']}|{c['label']}|{c['bind']}|"
             f"{c['nx']:.4f}|{c['ny']:.4f}|{c['nrx']:.4f}|{c['nry']:.4f}|"
-            f"{1 if c['accent'] else 0}|{c['r']:.3f}|{c['g']:.3f}|{c['b']:.3f}"
+            f"{1 if c['accent'] else 0}|{c['r']:.3f}|{c['g']:.3f}|{c['b']:.3f}|"
+            f"{c.get('alpha', 0.0):.2f}|{int(c.get('shape', 0))}|{1 if c.get('toggle') else 0}"
         )
     tmp = path.with_suffix(".tmp")
     tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -638,6 +652,7 @@ class OverlayManager:
             f"preview={1 if self.preview else 0}",
             f"edit_mode={1 if self.edit_mode else 0}",
             f"game_hidden={1 if self._active_game_hidden() else 0}",
+            f"steam_menu_open={1 if self.qam_open else 0}",
             f"has_game={1 if self.has_game else 0}",
             f"appid={self.active_appid}",
             f"lang_ru={1 if self.lang_ru else 0}",

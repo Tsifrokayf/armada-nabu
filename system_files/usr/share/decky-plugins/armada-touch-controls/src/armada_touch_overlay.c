@@ -348,6 +348,10 @@ typedef struct {
     double rx, ry;
     double accent_r, accent_g, accent_b;
     bool has_accent;
+    double btn_alpha;          /* 0.0 = inherit global opacity; 0.20..1.00 = per-button opacity */
+    int custom_shape;          /* 0 = default for kind, 1 = circle, 2 = rounded rect/pill */
+    bool toggle_mode;          /* true = 1-tap toggle latch, false = momentary hold */
+    bool latched;              /* runtime latch state when toggle_mode is active */
     /* Runtime visual + input state */
     bool pressed;
     int dpad_x, dpad_y;
@@ -394,6 +398,7 @@ typedef struct {
     bool preview_mode;
     bool edit_mode;
     bool game_hidden;
+    bool steam_menu_open;
     bool decky_has_game;
     bool lang_ru;
     char active_appid[64];
@@ -428,6 +433,7 @@ static Config g_cfg = {
     .preview_mode = false,
     .edit_mode = false,
     .game_hidden = false,
+    .steam_menu_open = false,
     .decky_has_game = false,
     .lang_ru = false,
     .active_appid = "",
@@ -484,6 +490,8 @@ static Atom g_atom_focused_app = 0;
 static Atom g_atom_input_focus = 0;
 static Atom g_atom_games_running = 0;
 static Atom g_atom_cursor_visible = 0;
+static Atom g_atom_focusable_windows = 0;
+static Atom g_atom_blur_mode = 0;
 
 static bool g_mapped = false;
 static bool g_mapped_as_preview = false;
@@ -492,6 +500,10 @@ static bool g_full_redraw = true;
 static uint32_t g_x11_focused_app = 0;
 static uint32_t g_x11_input_focus = 0;
 static bool g_x11_has_running_game = false;
+static Window g_steam_win = 0;
+static uint32_t g_steam_win_input_focus = 0;
+static uint32_t g_steam_win_overlay = 0;
+static uint32_t g_x11_blur_mode = 0;
 
 static int g_ts_fd = -1;
 static char g_ts_path[128] = "";
@@ -513,11 +525,28 @@ static bool g_mouse_btn_l = false, g_mouse_btn_r = false, g_mouse_btn_m = false;
 static double g_tap_click_until = 0.0;
 static int g_tap_click_btn = 0; /* BTN_LEFT, BTN_THUMBL, BTN_THUMBR */
 
-/* Full-screen interactive visual touch editor state */
+/* Full-screen Steam Link-style interactive visual touch editor state */
+typedef enum {
+    EDIT_SUB_CANVAS = 0,
+    EDIT_SUB_TRAY = 1,
+    EDIT_SUB_INSPECTOR = 2,
+    EDIT_SUB_MENU = 3
+} EditorSubmode;
+
+static EditorSubmode g_edit_sub = EDIT_SUB_CANVAS;
 static int g_edit_sel = -1;
 static int g_edit_drag_slot = -1;
+static int g_edit_resize_corner = -1; /* 0=NW 1=NE 2=SW 3=SE, -1=move */
 static double g_edit_drag_ox = 0.0, g_edit_drag_oy = 0.0;
-static int g_edit_add_cycle = 0;
+static bool g_edit_trash_hover = false;
+static bool g_edit_pinch_active = false;
+static double g_edit_pinch_d0 = 0.0, g_edit_pinch_rx0 = 0.0, g_edit_pinch_ry0 = 0.0;
+static int g_edit_tray_slot = -1;
+static int g_edit_tray_item = -1;
+static int g_edit_insp_slider = -1; /* 0=R 1=G 2=B 3=A 4=SIZE */
+static int g_edit_insp_slot = -1;
+static Control g_edit_clipboard[MAX_CONTROLS];
+static int g_edit_clip_count = 0;
 static uint32_t g_edit_saved_seq = 0;
 static int g_edit_btn_pressed = -1;
 static bool g_mapped_as_edit = false;
@@ -1149,10 +1178,11 @@ static bool export_layout_file(const char *path) {
         double ny = c->cy / H;
         double nrx = is_circular_kind(c->kind) ? (c->rx / H) : (c->rx / W);
         double nry = c->ry / H;
-        fprintf(f, "%s|%s|%s|%.4f|%.4f|%.4f|%.4f|%d|%.3f|%.3f|%.3f\n",
+        fprintf(f, "%s|%s|%s|%.4f|%.4f|%.4f|%.4f|%d|%.3f|%.3f|%.3f|%.2f|%d|%d\n",
                 kind_to_str(c->kind), safe_lbl, keycode_to_bind(c->keycode),
                 nx, ny, nrx, nry, c->has_accent ? 1 : 0,
-                c->accent_r, c->accent_g, c->accent_b);
+                c->accent_r, c->accent_g, c->accent_b,
+                c->btn_alpha, c->custom_shape, c->toggle_mode ? 1 : 0);
     }
     fclose(f);
     chmod(tmp, 0666);
@@ -1169,10 +1199,10 @@ static bool load_custom_layout_file(const char *path) {
     char line[512];
     while (fgets(line, sizeof(line), f)) {
         if (line[0] == '#' || line[0] == '\n' || line[0] == '\r') continue;
-        char *toks[12];
+        char *toks[15];
         int nt = 0;
         char *p = line;
-        while (nt < 11) {
+        while (nt < 14) {
             toks[nt++] = p;
             char *bar = strchr(p, '|');
             if (!bar) break;
@@ -1189,6 +1219,9 @@ static bool load_custom_layout_file(const char *path) {
         double nry = atof(toks[6]);
         bool acc = (atoi(toks[7]) != 0);
         double ar = atof(toks[8]), ag = atof(toks[9]), ab = atof(toks[10]);
+        double ba = (nt >= 12) ? atof(toks[11]) : 0.0;
+        int sh = (nt >= 13) ? atoi(toks[12]) : 0;
+        bool tgl = (nt >= 14) ? (atoi(toks[13]) != 0) : false;
         if (nx < 0.01) nx = 0.01;
         if (nx > 0.99) nx = 0.99;
         if (ny < 0.01) ny = 0.01;
@@ -1199,6 +1232,9 @@ static bool load_custom_layout_file(const char *path) {
         double ry = is_circular_kind(k) ? rx : (nry * H);
         int idx = add_ctrl_px(k, lbl, kc, nx * W, ny * H, rx, ry, acc, ar, ag, ab);
         if (idx >= 0) {
+            if (ba >= 0.20 && ba <= 1.0) g_ctrls[idx].btn_alpha = ba;
+            if (sh >= 0 && sh <= 2) g_ctrls[idx].custom_shape = sh;
+            g_ctrls[idx].toggle_mode = tgl;
             if (k == CTRL_STEER_L) g_steer_l_idx = idx;
             else if (k == CTRL_STEER_R) g_steer_r_idx = idx;
             loaded++;
@@ -1592,7 +1628,10 @@ static const char *tp_mode_tag(TrackpadMode m) {
 }
 
 static void draw_control(cairo_t *cr, const Control *c, double op) {
-    double press_scale = c->pressed ? 0.95 : 1.0;
+    if (c->btn_alpha >= 0.20 && c->btn_alpha <= 1.0)
+        op = c->btn_alpha;
+    bool active_vis = c->pressed || c->latched;
+    double press_scale = active_vis ? 0.95 : 1.0;
 
     if (c->kind == CTRL_AIM_ZONE) {
         double left = c->cx - c->rx, top = c->cy - c->ry;
@@ -1935,7 +1974,7 @@ static void draw_control(cairo_t *cr, const Control *c, double op) {
             G.cairo_fill(cr);
         }
 
-    } else if (c->kind == CTRL_BUTTON) {
+    } else if (c->kind == CTRL_BUTTON && c->custom_shape != 2) {
         double R = c->rx * press_scale;
         G.cairo_new_path(cr);
         G.cairo_arc(cr, c->cx, c->cy + 2.5, R, 0, 2.0 * M_PI);
@@ -1944,7 +1983,7 @@ static void draw_control(cairo_t *cr, const Control *c, double op) {
 
         G.cairo_new_path(cr);
         G.cairo_arc(cr, c->cx, c->cy, R, 0, 2.0 * M_PI);
-        if (c->pressed) {
+        if (active_vis) {
             if (c->has_accent)
                 G.cairo_set_source_rgba(cr, c->accent_r, c->accent_g, c->accent_b, op * 0.92);
             else
@@ -1954,19 +1993,21 @@ static void draw_control(cairo_t *cr, const Control *c, double op) {
         }
         G.cairo_fill_preserve(cr);
 
-        G.cairo_set_line_width(cr, c->pressed ? 3.2 : 2.6);
-        if (c->has_accent && !c->pressed)
+        G.cairo_set_line_width(cr, active_vis ? 3.2 : 2.6);
+        if (c->latched)
+            G.cairo_set_source_rgba(cr, 0.22, 0.86, 1.0, 0.98);
+        else if (c->has_accent && !active_vis)
             G.cairo_set_source_rgba(cr, c->accent_r, c->accent_g, c->accent_b, op * 0.96);
         else
-            G.cairo_set_source_rgba(cr, 0.95, 0.97, 1.0, op * (c->pressed ? 0.98 : 0.72));
+            G.cairo_set_source_rgba(cr, 0.95, 0.97, 1.0, op * (active_vis ? 0.98 : 0.72));
         G.cairo_stroke(cr);
 
-        double tr = c->pressed ? 0.06 : (c->has_accent ? c->accent_r : 0.95);
-        double tg = c->pressed ? 0.08 : (c->has_accent ? c->accent_g : 0.97);
-        double tb = c->pressed ? 0.11 : (c->has_accent ? c->accent_b : 1.00);
+        double tr = active_vis ? 0.06 : (c->has_accent ? c->accent_r : 0.95);
+        double tg = active_vis ? 0.08 : (c->has_accent ? c->accent_g : 0.97);
+        double tb = active_vis ? 0.11 : (c->has_accent ? c->accent_b : 1.00);
         double fsz = (strlen(c->label) > 2) ? R * 0.38 : R * 0.72;
         draw_centered_text(cr, c->cx, c->cy, c->label, fsz, tr, tg, tb,
-                           c->pressed ? 0.96 : op * 0.98);
+                           active_vis ? 0.96 : op * 0.98);
 
     } else if (c->kind == CTRL_QUICK_HIDE) {
         double hw = c->rx * press_scale;
@@ -2040,8 +2081,15 @@ static void draw_control(cairo_t *cr, const Control *c, double op) {
         double hh = c->ry * press_scale;
         double local_op = (c->kind == CTRL_STEAM_GUIDE || c->kind == CTRL_STEAM_QAM ||
                            c->kind == CTRL_MODE_TOGGLE) ? op * 0.82 : op;
-        cairo_rounded_rect(cr, c->cx - hw, c->cy - hh, hw * 2.0, hh * 2.0, hh);
-        if (c->pressed) {
+        if (c->custom_shape == 1) {
+            double R = (hw < hh ? hw : hh);
+            G.cairo_new_path(cr);
+            G.cairo_arc(cr, c->cx, c->cy, R, 0, 2.0 * M_PI);
+        } else {
+            double rad = (c->kind == CTRL_BUTTON && c->custom_shape == 2) ? (hh * 0.36) : hh;
+            cairo_rounded_rect(cr, c->cx - hw, c->cy - hh, hw * 2.0, hh * 2.0, rad);
+        }
+        if (active_vis) {
             if (c->has_accent)
                 G.cairo_set_source_rgba(cr, c->accent_r, c->accent_g, c->accent_b, local_op * 0.90);
             else
@@ -2050,11 +2098,13 @@ static void draw_control(cairo_t *cr, const Control *c, double op) {
             G.cairo_set_source_rgba(cr, 0.09, 0.11, 0.14, local_op * 0.74);
         }
         G.cairo_fill_preserve(cr);
-        G.cairo_set_line_width(cr, c->pressed ? 2.6 : 2.0);
-        if (c->has_accent && !c->pressed)
+        G.cairo_set_line_width(cr, active_vis ? 2.8 : 2.0);
+        if (c->latched)
+            G.cairo_set_source_rgba(cr, 0.22, 0.86, 1.0, 0.98);
+        else if (c->has_accent && !active_vis)
             G.cairo_set_source_rgba(cr, c->accent_r, c->accent_g, c->accent_b, local_op * 0.94);
         else
-            G.cairo_set_source_rgba(cr, 0.92, 0.95, 0.98, local_op * (c->pressed ? 0.96 : 0.68));
+            G.cairo_set_source_rgba(cr, 0.92, 0.95, 0.98, local_op * (active_vis ? 0.96 : 0.68));
         G.cairo_stroke(cr);
 
         double fsz = hh * 0.82;
@@ -2065,43 +2115,243 @@ static void draw_control(cairo_t *cr, const Control *c, double op) {
         double max_tw = hw * 1.62;
         if (ext.width > max_tw && ext.width > 1.0) fsz *= (max_tw / ext.width);
         draw_centered_text(cr, c->cx, c->cy, c->label, fsz,
-                           c->pressed ? 0.07 : (c->has_accent ? c->accent_r : 0.94),
-                           c->pressed ? 0.09 : (c->has_accent ? c->accent_g : 0.96),
-                           c->pressed ? 0.12 : (c->has_accent ? c->accent_b : 0.99),
-                           c->pressed ? 0.96 : local_op * 0.96);
+                           active_vis ? 0.07 : (c->has_accent ? c->accent_r : 0.94),
+                           active_vis ? 0.09 : (c->has_accent ? c->accent_g : 0.96),
+                           active_vis ? 0.12 : (c->has_accent ? c->accent_b : 0.99),
+                           active_vis ? 0.96 : local_op * 0.96);
     }
 }
 
 /* =========================================================================
- * Full-Screen Visual Layout Editor Toolbar & Grid Rendering
+ * Steam Link Android-Style Full-Custom Visual Layout Editor
+ * (Control Tray with drag-out placement, direct corner & 2-finger pinch
+ *  resize, drag-to-trash, RGBA + Opacity / Shape / Toggle-Latch Inspector,
+ *  and Copy/Paste/Preset/Clear-Blank layout menu — bilingual RU / EN)
  * ========================================================================= */
-#define EDIT_BTN_COUNT 8
+#define EDIT_BTN_COUNT 6
+#define EDIT_TRAY_ITEMS 27
+#define EDIT_MENU_ITEMS 7
+
 typedef struct {
     double x, y, w, h;
 } EditRect;
+
+typedef struct {
+    ControlKind kind;
+    const char *label;
+    int keycode;
+    double def_rx, def_ry;
+    bool acc;
+    double r, g, b;
+    int row, col; /* Visual Steam Link controller tray grid (3 rows x 9 cols) */
+} TrayDef;
+
+static const TrayDef kTrayItems[EDIT_TRAY_ITEMS] = {
+    /* Row 0: Triggers, Shoulders & System (9 items) */
+    { CTRL_TRIGGER_L,   "LT",    0,          108, 60,  true,  0.36, 0.72, 0.98, 0, 0 },
+    { CTRL_PILL,        "LB",    BTN_TL,     96,  48,  false, 0.0,  0.0,  0.0,  0, 1 },
+    { CTRL_PILL,        "VIEW",  BTN_SELECT, 86,  44,  false, 0.0,  0.0,  0.0,  0, 2 },
+    { CTRL_STEAM_GUIDE, "STEAM", BTN_MODE,   96,  44,  false, 0.0,  0.0,  0.0,  0, 3 },
+    { CTRL_STEAM_QAM,   "\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2", 0, 74, 44, false, 0, 0, 0, 0, 4 },
+    { CTRL_QUICK_HIDE,  "HIDE",  0,          62,  44,  true,  0.28, 0.80, 1.00, 0, 5 },
+    { CTRL_PILL,        "MENU",  BTN_START,  86,  44,  false, 0.0,  0.0,  0.0,  0, 6 },
+    { CTRL_PILL,        "RB",    BTN_TR,     96,  48,  false, 0.0,  0.0,  0.0,  0, 7 },
+    { CTRL_TRIGGER_R,   "RT",    0,          108, 60,  true,  0.97, 0.36, 0.36, 0, 8 },
+
+    /* Row 1: Sticks, D-Pad & Face Buttons (9 items) */
+    { CTRL_STICK_L,     "L",     0,          155, 155, false, 0.0,  0.0,  0.0,  1, 0 },
+    { CTRL_BUTTON,      "L3",    BTN_THUMBL, 56,  56,  false, 0.0,  0.0,  0.0,  1, 1 },
+    { CTRL_DPAD,        "DPAD",  0,          125, 125, false, 0.0,  0.0,  0.0,  1, 2 },
+    { CTRL_BUTTON,      "A",     BTN_SOUTH,  68,  68,  true,  0.20, 0.83, 0.60, 1, 3 },
+    { CTRL_BUTTON,      "B",     BTN_EAST,   68,  68,  true,  0.97, 0.44, 0.44, 1, 4 },
+    { CTRL_BUTTON,      "X",     BTN_WEST,   68,  68,  true,  0.38, 0.65, 0.98, 1, 5 },
+    { CTRL_BUTTON,      "Y",     BTN_NORTH,  68,  68,  true,  0.98, 0.75, 0.14, 1, 6 },
+    { CTRL_BUTTON,      "R3",    BTN_THUMBR, 56,  56,  false, 0.0,  0.0,  0.0,  1, 7 },
+    { CTRL_STICK_R,     "R",     0,          145, 145, false, 0.0,  0.0,  0.0,  1, 8 },
+
+    /* Row 2: Steam Deck Touchpads, Aim Zone, Racing Pedals/Steer & Mouse (9 items) */
+    { CTRL_TRACKPAD_L,  "PAD L", 0,          140, 140, true,  0.36, 0.72, 0.96, 2, 0 },
+    { CTRL_TRACKPAD_R,  "PAD R", 0,          140, 140, true,  0.36, 0.72, 0.96, 2, 1 },
+    { CTRL_AIM_ZONE,    "AIM",   0,          520, 480, true,  0.24, 0.76, 0.98, 2, 2 },
+    { CTRL_PEDAL_GAS,   "GAS",   0,          110, 185, true,  0.36, 0.78, 0.50, 2, 3 },
+    { CTRL_PEDAL_BRAKE, "BRAKE", 0,          105, 150, true,  0.91, 0.27, 0.36, 2, 4 },
+    { CTRL_STEER_L,     "\xE2\x97\x80", 0,   145, 130, true,  0.48, 0.78, 0.90, 2, 5 },
+    { CTRL_STEER_R,     "\xE2\x96\xB6", 0,   145, 130, true,  0.48, 0.78, 0.90, 2, 6 },
+    { CTRL_MOUSE_BTN,   "LMB",   BTN_LEFT,   92,  50,  true,  0.97, 0.55, 0.20, 2, 7 },
+    { CTRL_MOUSE_BTN,   "RMB",   BTN_RIGHT,  92,  50,  true,  0.36, 0.72, 0.98, 2, 8 },
+};
+
+static const double kEditSwatches[8][4] = {
+    {0, 0.0,  0.0,  0.0 }, /* Default Glass */
+    {1, 0.20, 0.83, 0.60}, /* Emerald */
+    {1, 0.97, 0.40, 0.40}, /* Coral */
+    {1, 0.36, 0.72, 0.98}, /* Sky */
+    {1, 0.98, 0.75, 0.14}, /* Amber */
+    {1, 1.00, 0.55, 0.12}, /* Orange */
+    {1, 0.76, 0.48, 0.98}, /* Violet */
+    {1, 0.95, 0.97, 1.00}, /* White */
+};
+
+static bool edit_in_rect(double x, double y, const EditRect *r, double pad) {
+    return (x >= r->x - pad && x <= r->x + r->w + pad &&
+            y >= r->y - pad && y <= r->y + r->h + pad);
+}
 
 static void compute_editor_bar(EditRect btns[EDIT_BTN_COUNT], bool *at_top) {
     double W = (double)g_win_w;
     double H = (double)g_scr_h;
     bool top = false;
-    if (g_edit_sel >= 0 && g_edit_sel < g_nctrls && g_ctrls[g_edit_sel].cy > H * 0.68) {
+    if (g_edit_sel >= 0 && g_edit_sel < g_nctrls && g_ctrls[g_edit_sel].cy > H * 0.66) {
         top = true;
     }
     if (at_top) *at_top = top;
 
     double bar_h = 72.0;
-    double gap = 12.0;
-    double btn_w = (W - 220.0 - (EDIT_BTN_COUNT - 1) * gap) / (double)EDIT_BTN_COUNT;
-    if (btn_w > 190.0) btn_w = 190.0;
-    if (btn_w < 110.0) btn_w = 110.0;
-    double total_w = EDIT_BTN_COUNT * btn_w + (EDIT_BTN_COUNT - 1) * gap;
+    double gap = 14.0;
+    double widths[EDIT_BTN_COUNT] = {200.0, 210.0, 165.0, 96.0, 175.0, 200.0};
+    double total_w = (EDIT_BTN_COUNT - 1) * gap;
+    for (int i = 0; i < EDIT_BTN_COUNT; i++) total_w += widths[i];
     double x0 = (W - total_w) * 0.5;
     double y0 = top ? 26.0 : (H - bar_h - 26.0);
+    double cx = x0;
     for (int i = 0; i < EDIT_BTN_COUNT; i++) {
-        btns[i].x = x0 + i * (btn_w + gap);
-        btns[i].y = y0;
-        btns[i].w = btn_w;
-        btns[i].h = bar_h;
+        btns[i].x = cx; btns[i].y = y0; btns[i].w = widths[i]; btns[i].h = bar_h;
+        cx += widths[i] + gap;
+    }
+}
+
+static EditRect compute_trash_rect(bool bar_at_top) {
+    double W = (double)g_win_w;
+    double H = (double)g_scr_h;
+    EditRect r;
+    r.w = 340.0; r.h = 74.0;
+    r.x = (W - r.w) * 0.5;
+    r.y = bar_at_top ? (H - r.h - 26.0) : 24.0;
+    return r;
+}
+
+static void compute_tray_geometry(EditRect *panel, EditRect *close_btn, EditRect cells[EDIT_TRAY_ITEMS]) {
+    double W = (double)g_win_w;
+    double H = (double)g_scr_h;
+    panel->w = W * 0.86;
+    panel->h = H * 0.78;
+    panel->x = (W - panel->w) * 0.5;
+    panel->y = (H - panel->h) * 0.5;
+
+    close_btn->w = 64.0; close_btn->h = 54.0;
+    close_btn->x = panel->x + panel->w - close_btn->w - 24.0;
+    close_btn->y = panel->y + 20.0;
+
+    double pad_x = 34.0, top_y = panel->y + 116.0, bot_pad = 36.0;
+    double grid_w = panel->w - pad_x * 2.0;
+    double grid_h = panel->h - (top_y - panel->y) - bot_pad;
+    double gap_x = 16.0, gap_y = 22.0;
+    double cell_w = (grid_w - 8.0 * gap_x) / 9.0;
+    double cell_h = (grid_h - 2.0 * gap_y) / 3.0;
+
+    for (int i = 0; i < EDIT_TRAY_ITEMS; i++) {
+        cells[i].x = panel->x + pad_x + kTrayItems[i].col * (cell_w + gap_x);
+        cells[i].y = top_y + kTrayItems[i].row * (cell_h + gap_y);
+        cells[i].w = cell_w;
+        cells[i].h = cell_h;
+    }
+}
+
+typedef struct {
+    EditRect panel, close_btn, done_btn;
+    EditRect bind_prev, bind_next, shape_btn, toggle_btn, del_btn, reset_btn;
+    EditRect sliders[5]; /* 0=R 1=G 2=B 3=A 4=SIZE */
+    EditRect swatches[8];
+    double preview_cx, preview_cy;
+} InspGeom;
+
+static void compute_inspector_geometry(InspGeom *ig) {
+    double W = (double)g_win_w;
+    double H = (double)g_scr_h;
+    ig->panel.w = W * 0.74;
+    ig->panel.h = H * 0.76;
+    ig->panel.x = (W - ig->panel.w) * 0.5;
+    ig->panel.y = (H - ig->panel.h) * 0.5;
+
+    ig->close_btn = (EditRect){ ig->panel.x + ig->panel.w - 84.0, ig->panel.y + 20.0, 62.0, 52.0 };
+    ig->done_btn  = (EditRect){ ig->panel.x + ig->panel.w - 246.0, ig->panel.y + ig->panel.h - 86.0, 216.0, 62.0 };
+    ig->del_btn   = (EditRect){ ig->panel.x + 30.0, ig->panel.y + ig->panel.h - 86.0, 190.0, 62.0 };
+    ig->reset_btn = (EditRect){ ig->panel.x + 236.0, ig->panel.y + ig->panel.h - 86.0, 210.0, 62.0 };
+
+    double lx = ig->panel.x + 36.0;
+    double lw = ig->panel.w * 0.44;
+    double top = ig->panel.y + 106.0;
+
+    ig->preview_cx = lx + lw * 0.5;
+    ig->preview_cy = top + 140.0;
+
+    double ry = top + 305.0;
+    ig->bind_prev = (EditRect){ lx, ry, 76.0, 64.0 };
+    ig->bind_next = (EditRect){ lx + lw - 76.0, ry, 76.0, 64.0 };
+
+    ry += 82.0;
+    ig->shape_btn  = (EditRect){ lx, ry, (lw - 14.0) * 0.5, 64.0 };
+    ig->toggle_btn = (EditRect){ lx + (lw + 14.0) * 0.5, ry, (lw - 14.0) * 0.5, 64.0 };
+
+    ry += 92.0;
+    ig->sliders[4] = (EditRect){ lx, ry, lw, 54.0 }; /* SIZE */
+
+    /* Right column: 8 color swatches + 4 RGBA sliders */
+    double rx0 = lx + lw + 46.0;
+    double rw = (ig->panel.x + ig->panel.w - 36.0) - rx0;
+    double sw_gap = 12.0;
+    double sw_w = (rw - 3.0 * sw_gap) / 4.0;
+    double sw_h = 58.0;
+    for (int i = 0; i < 8; i++) {
+        int r = i / 4, col = i % 4;
+        ig->swatches[i] = (EditRect){ rx0 + col * (sw_w + sw_gap), top + 28.0 + r * (sw_h + 12.0), sw_w, sw_h };
+    }
+    double sy0 = top + 196.0;
+    for (int s = 0; s < 4; s++) {
+        ig->sliders[s] = (EditRect){ rx0 + 52.0, sy0 + s * 96.0, rw - 52.0, 52.0 };
+    }
+}
+
+static void compute_menu_geometry(bool bar_at_top, const EditRect *menu_btn, EditRect *box, EditRect items[EDIT_MENU_ITEMS]) {
+    double iw = 390.0, ih = 64.0, gap = 8.0, pad = 14.0;
+    box->w = iw + pad * 2.0;
+    box->h = EDIT_MENU_ITEMS * ih + (EDIT_MENU_ITEMS - 1) * gap + pad * 2.0;
+    box->x = menu_btn->x + menu_btn->w * 0.5 - box->w * 0.5;
+    if (box->x < 24.0) box->x = 24.0;
+    if (box->x + box->w > g_win_w - 24.0) box->x = g_win_w - 24.0 - box->w;
+    box->y = bar_at_top ? (menu_btn->y + menu_btn->h + 18.0) : (menu_btn->y - box->h - 18.0);
+    for (int i = 0; i < EDIT_MENU_ITEMS; i++) {
+        items[i] = (EditRect){ box->x + pad, box->y + pad + i * (ih + gap), iw, ih };
+    }
+}
+
+static void draw_editor_slider(cairo_t *cr, const EditRect *r, double val, double cr_c, double cg_c, double cb_c, const char *tag, const char *val_txt) {
+    double cy = r->y + r->h * 0.5;
+    double track_h = 16.0;
+    if (tag && tag[0]) {
+        draw_centered_text(cr, r->x - 28.0, cy, tag, 22.0, 0.90, 0.95, 1.0, 0.94);
+    }
+    cairo_rounded_rect(cr, r->x, cy - track_h * 0.5, r->w, track_h, track_h * 0.5);
+    G.cairo_set_source_rgba(cr, 0.16, 0.20, 0.26, 0.92);
+    G.cairo_fill(cr);
+
+    double fill_w = r->w * val;
+    if (fill_w < track_h) fill_w = track_h;
+    cairo_rounded_rect(cr, r->x, cy - track_h * 0.5, fill_w, track_h, track_h * 0.5);
+    G.cairo_set_source_rgba(cr, cr_c, cg_c, cb_c, 0.94);
+    G.cairo_fill(cr);
+
+    double kx = r->x + r->w * val;
+    G.cairo_new_path(cr);
+    G.cairo_arc(cr, kx, cy, 20.0, 0, 2.0 * M_PI);
+    G.cairo_set_source_rgba(cr, 0.96, 0.98, 1.0, 0.98);
+    G.cairo_fill_preserve(cr);
+    G.cairo_set_line_width(cr, 2.8);
+    G.cairo_set_source_rgba(cr, cr_c, cg_c, cb_c, 0.95);
+    G.cairo_stroke(cr);
+
+    if (val_txt && val_txt[0]) {
+        draw_centered_text(cr, r->x + r->w * 0.5, r->y - 12.0, val_txt, 17.0, 0.78, 0.86, 0.94, 0.92);
     }
 }
 
@@ -2128,107 +2378,382 @@ static void draw_editor_hud(cairo_t *cr) {
     G.cairo_move_to(cr, 0, H * 0.5); G.cairo_line_to(cr, W, H * 0.5);
     G.cairo_stroke(cr);
 
-    /* Highlight selected control with electric cyan ring & corner handles */
+    /* Highlight selected control with electric cyan box + 4 interactive resize corner handles */
     if (g_edit_sel >= 0 && g_edit_sel < g_nctrls) {
         const Control *c = &g_ctrls[g_edit_sel];
-        double x = c->cx - c->rx - 8.0;
-        double y = c->cy - c->ry - 8.0;
-        double w = (c->rx + 8.0) * 2.0;
-        double h = (c->ry + 8.0) * 2.0;
-        cairo_rounded_rect(cr, x, y, w, h, 14.0);
-        G.cairo_set_source_rgba(cr, 0.20, 0.80, 1.0, 0.14);
+        /* Smart alignment snap guide lines when dragging */
+        if (g_edit_drag_slot >= 0 && g_edit_resize_corner < 0) {
+            G.cairo_set_line_width(cr, 2.0);
+            G.cairo_set_source_rgba(cr, 0.22, 0.90, 1.0, 0.55);
+            for (int j = 0; j < g_nctrls; j++) {
+                if (j == g_edit_sel) continue;
+                if (fabs(g_ctrls[j].cx - c->cx) < 10.0) {
+                    G.cairo_move_to(cr, c->cx, 0); G.cairo_line_to(cr, c->cx, H);
+                }
+                if (fabs(g_ctrls[j].cy - c->cy) < 10.0) {
+                    G.cairo_move_to(cr, 0, c->cy); G.cairo_line_to(cr, W, c->cy);
+                }
+            }
+            G.cairo_stroke(cr);
+        }
+
+        double x = c->cx - c->rx - 10.0;
+        double y = c->cy - c->ry - 10.0;
+        double w = (c->rx + 10.0) * 2.0;
+        double h = (c->ry + 10.0) * 2.0;
+        cairo_rounded_rect(cr, x, y, w, h, 16.0);
+        G.cairo_set_source_rgba(cr, 0.20, 0.80, 1.0, g_edit_trash_hover ? 0.08 : 0.14);
         G.cairo_fill_preserve(cr);
         G.cairo_set_line_width(cr, 3.2);
-        G.cairo_set_source_rgba(cr, 0.22, 0.84, 1.0, 0.96);
+        if (g_edit_trash_hover)
+            G.cairo_set_source_rgba(cr, 0.97, 0.32, 0.36, 0.98);
+        else
+            G.cairo_set_source_rgba(cr, 0.22, 0.84, 1.0, 0.96);
         G.cairo_stroke(cr);
 
-        /* Corner handle dots */
+        /* 4 large drag-to-resize corner handles */
         double corners[4][2] = {{x, y}, {x + w, y}, {x, y + h}, {x + w, y + h}};
-        G.cairo_set_source_rgba(cr, 0.95, 0.99, 1.0, 0.98);
         for (int k = 0; k < 4; k++) {
+            bool active_c = (g_edit_resize_corner == k);
             G.cairo_new_path(cr);
-            G.cairo_arc(cr, corners[k][0], corners[k][1], 6.0, 0, 2.0 * M_PI);
-            G.cairo_fill(cr);
+            G.cairo_arc(cr, corners[k][0], corners[k][1], active_c ? 16.0 : 12.0, 0, 2.0 * M_PI);
+            G.cairo_set_source_rgba(cr, active_c ? 0.22 : 0.96, active_c ? 0.86 : 0.98, 1.0, 0.98);
+            G.cairo_fill_preserve(cr);
+            G.cairo_set_line_width(cr, 2.4);
+            G.cairo_set_source_rgba(cr, 0.08, 0.14, 0.22, 0.95);
+            G.cairo_stroke(cr);
         }
     }
 
-    /* Toolbar backdrop + 8 action buttons */
     EditRect btns[EDIT_BTN_COUNT];
     bool at_top = false;
     compute_editor_bar(btns, &at_top);
 
+    /* Steam Link Drag-to-Trash drop target when actively dragging a control */
+    if (g_edit_sub == EDIT_SUB_CANVAS && g_edit_drag_slot >= 0 && g_edit_resize_corner < 0 && g_nctrls > 1) {
+        EditRect tr = compute_trash_rect(at_top);
+        cairo_rounded_rect(cr, tr.x, tr.y, tr.w, tr.h, 20.0);
+        G.cairo_set_source_rgba(cr, g_edit_trash_hover ? 0.90 : 0.56, 0.16, 0.20, g_edit_trash_hover ? 0.96 : 0.82);
+        G.cairo_fill_preserve(cr);
+        G.cairo_set_line_width(cr, g_edit_trash_hover ? 3.2 : 2.0);
+        G.cairo_set_source_rgba(cr, 1.0, 0.72, 0.74, 0.96);
+        G.cairo_stroke(cr);
+        const char *tlbl = g_cfg.lang_ru
+            ? (g_edit_trash_hover ? "\xD0\x9E\xD0\xA2\xD0\x9F\xD0\xA3\xD0\xA1\xD0\xA2\xD0\x98\xD0\xA2\xD0\x95 \xD0\x94\xD0\x9B\xD0\xAF \xD0\xA3\xD0\x94\xD0\x90\xD0\x9B\xD0\x95\xD0\x9D\xD0\x98\xD0\xAF" : "\xD0\x9F\xD0\x95\xD0\xA0\xD0\x95\xD0\xA2\xD0\x90\xD0\xA9\xD0\x98\xD0\xA2\xD0\x95 \xD0\xA1\xD0\xAE\xD0\x94\xD0\x90 (\xD0\xA3\xD0\x94\xD0\x90\xD0\x9B\xD0\x98\xD0\xA2\xD0\xAC)")
+            : (g_edit_trash_hover ? "RELEASE TO REMOVE" : "DROP HERE TO REMOVE");
+        draw_centered_text(cr, tr.x + tr.w * 0.5, tr.y + tr.h * 0.5, tlbl, 20.0, 1.0, 0.96, 0.96, 0.98);
+    } else if (g_edit_sub == EDIT_SUB_CANVAS) {
+        /* Status / hint pill at opposite vertical edge */
+        char info[160];
+        if (g_edit_sel >= 0 && g_edit_sel < g_nctrls) {
+            const Control *c = &g_ctrls[g_edit_sel];
+            int px = (int)llround((c->cx / W) * 100.0);
+            int py = (int)llround((c->cy / H) * 100.0);
+            int pa = (int)llround(((c->btn_alpha >= 0.20 ? c->btn_alpha : g_cfg.opacity)) * 100.0);
+            snprintf(info, sizeof(info), "%s [%s] · %d%%,%d%% · %d%% \xC2\xB7 %s",
+                     c->label, kind_to_str(c->kind), px, py, pa,
+                     g_cfg.lang_ru ? "\xD1\x83\xD0\xB3\xD0\xBB\xD1\x8B/\xD1\x89\xD0\xB8\xD0\xBF\xD0\xBE\xD0\xBA = \xD1\x80\xD0\xB0\xD0\xB7\xD0\xBC\xD0\xB5\xD1\x80" : "corners/pinch = resize");
+        } else {
+            snprintf(info, sizeof(info), "%s",
+                     g_cfg.lang_ru
+                     ? "\xD0\xA0\xD0\xB5\xD0\xB4\xD0\xB0\xD0\xBA\xD1\x82\xD0\xBE\xD1\x80 Steam Link \xC2\xB7 \xD1\x82\xD0\xB0\xD0\xBF\xD0\xBD\xD0\xB8\xD1\x82\xD0\xB5 \xD0\xBA\xD0\xBD\xD0\xBE\xD0\xBF\xD0\xBA\xD1\x83 \xD0\xB8\xD0\xBB\xD0\xB8 + \xD0\x9B\xD0\x9E\xD0\xA2\xD0\x9E\xD0\x9A"
+                     : "Steam Link Layout Editor · tap any button or + TRAY");
+        }
+        double pill_w = 820.0, pill_h = 46.0;
+        double pill_x = (W - pill_w) * 0.5;
+        double pill_y = at_top ? (H - pill_h - 24.0) : 22.0;
+        cairo_rounded_rect(cr, pill_x, pill_y, pill_w, pill_h, 23.0);
+        G.cairo_set_source_rgba(cr, 0.06, 0.08, 0.12, 0.86);
+        G.cairo_fill_preserve(cr);
+        G.cairo_set_line_width(cr, 1.8);
+        G.cairo_set_source_rgba(cr, 0.36, 0.78, 1.0, 0.52);
+        G.cairo_stroke(cr);
+        draw_centered_text(cr, W * 0.5, pill_y + pill_h * 0.5, info, 19.0, 0.92, 0.96, 1.0, 0.96);
+    }
+
+    /* Compact 6-button Steam Link dock */
     double bx0 = btns[0].x - 16.0;
     double by0 = btns[0].y - 12.0;
     double bw = (btns[EDIT_BTN_COUNT - 1].x + btns[EDIT_BTN_COUNT - 1].w + 16.0) - bx0;
     double bh = btns[0].h + 24.0;
     cairo_rounded_rect(cr, bx0, by0, bw, bh, 18.0);
-    G.cairo_set_source_rgba(cr, 0.06, 0.08, 0.12, 0.90);
+    G.cairo_set_source_rgba(cr, 0.06, 0.08, 0.12, 0.92);
     G.cairo_fill_preserve(cr);
     G.cairo_set_line_width(cr, 2.0);
-    G.cairo_set_source_rgba(cr, 0.36, 0.78, 1.0, 0.42);
+    G.cairo_set_source_rgba(cr, 0.36, 0.78, 1.0, 0.45);
     G.cairo_stroke(cr);
 
     const char *labels_ru[EDIT_BTN_COUNT] = {
-        "+ \xD0\x94\xD0\x9E\xD0\x91", "\xD0\xA0\xD0\x90\xD0\x97\xD0\x9C -", "\xD0\xA0\xD0\x90\xD0\x97\xD0\x9C +",
-        "\xD0\x9A\xD0\x9D\xD0\x9E\xD0\x9F\xD0\x9A\xD0\x90", "\xD0\xA6\xD0\x92\xD0\x95\xD0\xA2", "\xD0\xA3\xD0\x94\xD0\x90\xD0\x9B",
-        "\xD0\x9E\xD0\xA2\xD0\x9C\xD0\x95\xD0\x9D\xD0\x90", "\xD0\xA1\xD0\x9E\xD0\xA5\xD0\xA0"
+        "+ \xD0\x9B\xD0\x9E\xD0\xA2\xD0\x9E\xD0\x9A", "\xD0\xA1\xD0\x92\xD0\x9E\xD0\x99\xD0\xA1\xD0\xA2\xD0\x92\xD0\x90", "\xD0\x9A\xD0\x9E\xD0\x9F\xD0\x98\xD0\xAF",
+        "\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2", "\xD0\x9E\xD0\xA2\xD0\x9C\xD0\x95\xD0\x9D\xD0\x90", "\xD0\xA1\xD0\x9E\xD0\xA5\xD0\xA0\xD0\x90\xD0\x9D\xD0\x98\xD0\xA2\xD0\xAC"
     };
     const char *labels_en[EDIT_BTN_COUNT] = {
-        "+ ADD", "SIZE -", "SIZE +", "BIND", "COLOR", "DELETE", "CANCEL", "SAVE"
+        "+ TRAY", "INSPECT", "CLONE", "\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2", "CANCEL", "SAVE"
     };
 
     for (int i = 0; i < EDIT_BTN_COUNT; i++) {
         bool pr = (g_edit_btn_pressed == i);
+        bool dim = ((i == 1 || i == 2) && (g_edit_sel < 0 || g_edit_sel >= g_nctrls));
         cairo_rounded_rect(cr, btns[i].x, btns[i].y, btns[i].w, btns[i].h, 12.0);
-        if (i == 7) {
-            /* Emerald SAVE button */
-            G.cairo_set_source_rgba(cr, 0.16, 0.76, 0.50, pr ? 1.0 : 0.88);
-        } else if (i == 6) {
-            /* Coral CANCEL button */
-            G.cairo_set_source_rgba(cr, 0.82, 0.26, 0.30, pr ? 1.0 : 0.82);
-        } else if (i == 5) {
-            /* Muted red DELETE */
-            G.cairo_set_source_rgba(cr, 0.56, 0.18, 0.22, pr ? 0.95 : 0.72);
-        } else if (i == 0 || i == 3) {
-            /* Cyan accent +ADD / BIND */
-            G.cairo_set_source_rgba(cr, 0.15, 0.44, 0.68, pr ? 0.96 : 0.78);
-        } else {
-            G.cairo_set_source_rgba(cr, 0.18, 0.22, 0.28, pr ? 0.96 : 0.82);
-        }
+        if (i == 5)      G.cairo_set_source_rgba(cr, 0.16, 0.76, 0.50, pr ? 1.0 : 0.90);
+        else if (i == 4) G.cairo_set_source_rgba(cr, 0.82, 0.26, 0.30, pr ? 1.0 : 0.84);
+        else if (i == 0) G.cairo_set_source_rgba(cr, 0.15, 0.52, 0.84, pr ? 1.0 : 0.88);
+        else if (i == 1) G.cairo_set_source_rgba(cr, 0.22, 0.44, 0.74, dim ? 0.30 : (pr ? 1.0 : 0.86));
+        else             G.cairo_set_source_rgba(cr, 0.18, 0.22, 0.28, dim ? 0.35 : (pr ? 0.98 : 0.86));
         G.cairo_fill_preserve(cr);
         G.cairo_set_line_width(cr, 1.8);
-        G.cairo_set_source_rgba(cr, 0.92, 0.96, 1.0, pr ? 0.96 : 0.35);
+        G.cairo_set_source_rgba(cr, 0.92, 0.96, 1.0, dim ? 0.18 : (pr ? 0.96 : 0.38));
         G.cairo_stroke(cr);
 
         const char *lbl = g_cfg.lang_ru ? labels_ru[i] : labels_en[i];
         draw_centered_text(cr, btns[i].x + btns[i].w * 0.5, btns[i].y + btns[i].h * 0.5,
-                           lbl, 22.0, 0.97, 0.99, 1.0, 0.98);
+                           lbl, 21.0, 0.97, 0.99, 1.0, dim ? 0.45 : 0.98);
     }
 
-    /* Info pill at opposite vertical edge */
-    char info[128];
-    if (g_edit_sel >= 0 && g_edit_sel < g_nctrls) {
-        const Control *c = &g_ctrls[g_edit_sel];
-        int px = (int)llround((c->cx / W) * 100.0);
-        int py = (int)llround((c->cy / H) * 100.0);
-        snprintf(info, sizeof(info), "%s: %s [%s] (%d%%, %d%%) · %d/%d",
-                 g_cfg.lang_ru ? "\xD0\xA0\xD0\x95\xD0\x94\xD0\x90\xD0\x9A\xD0\xA2\xD0\x9E\xD0\xA0" : "EDITOR",
-                 c->label, kind_to_str(c->kind), px, py, g_nctrls, MAX_CONTROLS);
-    } else {
-        snprintf(info, sizeof(info), "%s · %s",
-                 g_cfg.lang_ru ? "\xD0\xA0\xD0\x95\xD0\x94\xD0\x90\xD0\x9A\xD0\xA2\xD0\x9E\xD0\xA0" : "EDITOR",
-                 g_cfg.lang_ru ? "\xD0\xA2\xD0\xB0\xD0\xBF\xD0\xBD\xD0\xB8\xD1\x82\xD0\xB5 \xD0\xBA\xD0\xBD\xD0\xBE\xD0\xBF\xD0\xBA\xD1\x83 \xD0\xB4\xD0\xBB\xD1\x8F \xD0\xBF\xD0\xB5\xD1\x80\xD0\xB5\xD1\x82\xD0\xB0\xD1\x81\xD0\xBA\xD0\xB8\xD0\xB2\xD0\xB0\xD0\xBD\xD0\xB8\xD1\x8F" : "Tap & drag any control to reposition");
+    /* Submode 1: Steam Link Visual Control Tray (drag any element straight onto screen!) */
+    if (g_edit_sub == EDIT_SUB_TRAY) {
+        G.cairo_set_source_rgba(cr, 0.02, 0.04, 0.07, 0.62);
+        G.cairo_rectangle(cr, 0, 0, W, H);
+        G.cairo_fill(cr);
+
+        EditRect panel, close_btn, cells[EDIT_TRAY_ITEMS];
+        compute_tray_geometry(&panel, &close_btn, cells);
+        cairo_rounded_rect(cr, panel.x, panel.y, panel.w, panel.h, 24.0);
+        G.cairo_set_source_rgba(cr, 0.07, 0.10, 0.15, 0.96);
+        G.cairo_fill_preserve(cr);
+        G.cairo_set_line_width(cr, 2.4);
+        G.cairo_set_source_rgba(cr, 0.26, 0.72, 1.0, 0.62);
+        G.cairo_stroke(cr);
+
+        const char *ttl = g_cfg.lang_ru
+            ? "\xD0\x9B\xD0\x9E\xD0\xA2\xD0\x9E\xD0\x9A \xD0\xAD\xD0\x9B\xD0\x95\xD0\x9C\xD0\x95\xD0\x9D\xD0\xA2\xD0\x9E\xD0\x92 \xC2\xB7 \xD0\xBF\xD0\xB5\xD1\x80\xD0\xB5\xD1\x82\xD0\xB0\xD1\x89\xD0\xB8\xD1\x82\xD0\xB5 \xD0\xB8\xD0\xBB\xD0\xB8 \xD1\x82\xD0\xB0\xD0\xBF\xD0\xBD\xD0\xB8\xD1\x82\xD0\xB5 \xD0\xBA\xD0\xBD\xD0\xBE\xD0\xBF\xD0\xBA\xD1\x83"
+            : "STEAM LINK CONTROL TRAY · drag or tap any element to place";
+        draw_centered_text(cr, panel.x + panel.w * 0.5, panel.y + 48.0, ttl, 25.0, 0.94, 0.97, 1.0, 0.98);
+
+        cairo_rounded_rect(cr, close_btn.x, close_btn.y, close_btn.w, close_btn.h, 14.0);
+        G.cairo_set_source_rgba(cr, 0.80, 0.26, 0.30, 0.88);
+        G.cairo_fill(cr);
+        draw_centered_text(cr, close_btn.x + close_btn.w * 0.5, close_btn.y + close_btn.h * 0.5, "X", 24.0, 1.0, 1.0, 1.0, 0.98);
+
+        for (int i = 0; i < EDIT_TRAY_ITEMS; i++) {
+            const TrayDef *td = &kTrayItems[i];
+            const EditRect *cr_r = &cells[i];
+            bool hl = (g_edit_tray_item == i);
+            cairo_rounded_rect(cr, cr_r->x, cr_r->y, cr_r->w, cr_r->h, 16.0);
+            G.cairo_set_source_rgba(cr, hl ? 0.16 : 0.11, hl ? 0.30 : 0.15, hl ? 0.44 : 0.21, 0.92);
+            G.cairo_fill_preserve(cr);
+            G.cairo_set_line_width(cr, hl ? 2.6 : 1.6);
+            if (td->acc)
+                G.cairo_set_source_rgba(cr, td->r, td->g, td->b, hl ? 0.98 : 0.62);
+            else
+                G.cairo_set_source_rgba(cr, 0.72, 0.80, 0.90, hl ? 0.92 : 0.32);
+            G.cairo_stroke(cr);
+
+            /* Mini icon preview inside tray cell */
+            Control tmp;
+            memset(&tmp, 0, sizeof(tmp));
+            tmp.kind = td->kind;
+            snprintf(tmp.label, sizeof(tmp.label), "%s", td->label);
+            tmp.keycode = td->keycode;
+            tmp.has_accent = td->acc;
+            tmp.accent_r = td->r; tmp.accent_g = td->g; tmp.accent_b = td->b;
+            tmp.cx = cr_r->x + cr_r->w * 0.5;
+            tmp.cy = cr_r->y + cr_r->h * 0.45;
+            tmp.orig_x = tmp.cx; tmp.orig_y = tmp.cy;
+            double max_r = (cr_r->w < cr_r->h ? cr_r->w : cr_r->h) * 0.30;
+            if (is_circular_kind(td->kind)) {
+                tmp.rx = tmp.ry = max_r;
+            } else {
+                tmp.rx = cr_r->w * 0.34;
+                tmp.ry = cr_r->h * 0.22;
+            }
+            draw_control(cr, &tmp, 0.90);
+            draw_centered_text(cr, cr_r->x + cr_r->w * 0.5, cr_r->y + cr_r->h - 22.0,
+                               td->label, 17.0, 0.84, 0.90, 0.96, 0.90);
+        }
     }
-    double pill_w = 740.0, pill_h = 46.0;
-    double pill_x = (W - pill_w) * 0.5;
-    double pill_y = at_top ? (H - pill_h - 24.0) : 22.0;
-    cairo_rounded_rect(cr, pill_x, pill_y, pill_w, pill_h, 23.0);
-    G.cairo_set_source_rgba(cr, 0.06, 0.08, 0.12, 0.86);
-    G.cairo_fill_preserve(cr);
-    G.cairo_set_line_width(cr, 1.8);
-    G.cairo_set_source_rgba(cr, 0.36, 0.78, 1.0, 0.55);
-    G.cairo_stroke(cr);
-    draw_centered_text(cr, W * 0.5, pill_y + pill_h * 0.5, info, 20.0, 0.92, 0.96, 1.0, 0.96);
+
+    /* Submode 2: Steam Link Per-Button Inspector & RGBA / Opacity / Toggle Modal */
+    if (g_edit_sub == EDIT_SUB_INSPECTOR && g_edit_sel >= 0 && g_edit_sel < g_nctrls) {
+        G.cairo_set_source_rgba(cr, 0.02, 0.04, 0.07, 0.64);
+        G.cairo_rectangle(cr, 0, 0, W, H);
+        G.cairo_fill(cr);
+
+        InspGeom ig;
+        compute_inspector_geometry(&ig);
+        const Control *c = &g_ctrls[g_edit_sel];
+
+        cairo_rounded_rect(cr, ig.panel.x, ig.panel.y, ig.panel.w, ig.panel.h, 24.0);
+        G.cairo_set_source_rgba(cr, 0.07, 0.10, 0.15, 0.97);
+        G.cairo_fill_preserve(cr);
+        G.cairo_set_line_width(cr, 2.4);
+        G.cairo_set_source_rgba(cr, 0.26, 0.72, 1.0, 0.64);
+        G.cairo_stroke(cr);
+
+        char hdr[128];
+        snprintf(hdr, sizeof(hdr), "%s: %s [%s]",
+                 g_cfg.lang_ru ? "\xD0\x9D\xD0\x90\xD0\xA1\xD0\xA2\xD0\xA0\xD0\x9E\xD0\x99\xD0\x9A\xD0\x90 \xD0\x9A\xD0\x9D\xD0\x9E\xD0\x9F\xD0\x9A\xD0\x98" : "BUTTON INSPECTOR",
+                 c->label, kind_to_str(c->kind));
+        draw_centered_text(cr, ig.panel.x + ig.panel.w * 0.5, ig.panel.y + 48.0, hdr, 25.0, 0.95, 0.98, 1.0, 0.98);
+
+        /* Close X */
+        cairo_rounded_rect(cr, ig.close_btn.x, ig.close_btn.y, ig.close_btn.w, ig.close_btn.h, 14.0);
+        G.cairo_set_source_rgba(cr, 0.30, 0.35, 0.44, 0.88);
+        G.cairo_fill(cr);
+        draw_centered_text(cr, ig.close_btn.x + ig.close_btn.w * 0.5, ig.close_btn.y + ig.close_btn.h * 0.5, "X", 24.0, 1.0, 1.0, 1.0, 0.96);
+
+        /* Live Preview Box */
+        double plx = ig.panel.x + 36.0, plw = ig.panel.w * 0.44;
+        cairo_rounded_rect(cr, plx, ig.panel.y + 106.0, plw, 276.0, 18.0);
+        G.cairo_set_source_rgba(cr, 0.04, 0.06, 0.09, 0.88);
+        G.cairo_fill_preserve(cr);
+        G.cairo_set_line_width(cr, 1.6);
+        G.cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.14);
+        G.cairo_stroke(cr);
+
+        Control prev = *c;
+        prev.cx = prev.orig_x = ig.preview_cx;
+        prev.cy = prev.orig_y = ig.preview_cy;
+        prev.pressed = false;
+        double sc_fit = 1.0;
+        if (prev.rx > 125.0) sc_fit = 125.0 / prev.rx;
+        if (prev.ry * sc_fit > 105.0) sc_fit = 105.0 / prev.ry;
+        prev.rx *= sc_fit; prev.ry *= sc_fit;
+        draw_control(cr, &prev, g_cfg.opacity);
+
+        /* Bind Prev / Label / Next */
+        cairo_rounded_rect(cr, ig.bind_prev.x, ig.bind_prev.y, ig.bind_prev.w, ig.bind_prev.h, 12.0);
+        G.cairo_set_source_rgba(cr, 0.18, 0.24, 0.34, 0.92); G.cairo_fill(cr);
+        draw_centered_text(cr, ig.bind_prev.x + ig.bind_prev.w * 0.5, ig.bind_prev.y + ig.bind_prev.h * 0.5, "<", 28.0, 1.0, 1.0, 1.0, 0.96);
+
+        cairo_rounded_rect(cr, ig.bind_next.x, ig.bind_next.y, ig.bind_next.w, ig.bind_next.h, 12.0);
+        G.cairo_set_source_rgba(cr, 0.18, 0.24, 0.34, 0.92); G.cairo_fill(cr);
+        draw_centered_text(cr, ig.bind_next.x + ig.bind_next.w * 0.5, ig.bind_next.y + ig.bind_next.h * 0.5, ">", 28.0, 1.0, 1.0, 1.0, 0.96);
+
+        char blbl[64];
+        snprintf(blbl, sizeof(blbl), "%s: %s", g_cfg.lang_ru ? "\xD0\x94\xD0\xB5\xD0\xB9\xD1\x81\xD1\x82\xD0\xB2\xD0\xB8\xD0\xB5" : "Action", c->label);
+        draw_centered_text(cr, plx + plw * 0.5, ig.bind_prev.y + ig.bind_prev.h * 0.5, blbl, 22.0, 0.94, 0.97, 1.0, 0.96);
+
+        /* Shape & Toggle-Latch buttons */
+        const char *sh_txt = (c->custom_shape == 1)
+            ? (g_cfg.lang_ru ? "\xD0\xA4\xD0\xBE\xD1\x80\xD0\xBC\xD0\xB0: \xD0\x9A\xD1\x80\xD1\x83\xD0\xB3" : "Shape: Circle")
+            : (c->custom_shape == 2)
+            ? (g_cfg.lang_ru ? "\xD0\xA4\xD0\xBE\xD1\x80\xD0\xBC\xD0\xB0: \xD0\x9F\xD1\x80\xD1\x8F\xD0\xBC." : "Shape: Rect")
+            : (g_cfg.lang_ru ? "\xD0\xA4\xD0\xBE\xD1\x80\xD0\xBC\xD0\xB0: \xD0\x90\xD0\xB2\xD1\x82\xD0\xBE" : "Shape: Auto");
+        cairo_rounded_rect(cr, ig.shape_btn.x, ig.shape_btn.y, ig.shape_btn.w, ig.shape_btn.h, 12.0);
+        G.cairo_set_source_rgba(cr, 0.16, 0.22, 0.30, 0.92); G.cairo_fill_preserve(cr);
+        G.cairo_set_line_width(cr, 1.6); G.cairo_set_source_rgba(cr, 0.5, 0.7, 0.9, 0.45); G.cairo_stroke(cr);
+        draw_centered_text(cr, ig.shape_btn.x + ig.shape_btn.w * 0.5, ig.shape_btn.y + ig.shape_btn.h * 0.5, sh_txt, 19.0, 0.94, 0.97, 1.0, 0.96);
+
+        const char *tg_txt = c->toggle_mode
+            ? (g_cfg.lang_ru ? "\xD0\xA0\xD0\xB5\xD0\xB6\xD0\xB8\xD0\xBC: \xD0\xA4\xD0\xB8\xD0\xBA\xD1\x81\xD0\xB0\xD1\x86\xD0\xB8\xD1\x8F" : "Mode: Toggle")
+            : (g_cfg.lang_ru ? "\xD0\xA0\xD0\xB5\xD0\xB6\xD0\xB8\xD0\xBC: \xD0\xA3\xD0\xB4\xD0\xB5\xD1\x80\xD0\xB6." : "Mode: Hold");
+        cairo_rounded_rect(cr, ig.toggle_btn.x, ig.toggle_btn.y, ig.toggle_btn.w, ig.toggle_btn.h, 12.0);
+        G.cairo_set_source_rgba(cr, c->toggle_mode ? 0.14 : 0.16, c->toggle_mode ? 0.46 : 0.22, c->toggle_mode ? 0.68 : 0.30, 0.94);
+        G.cairo_fill_preserve(cr);
+        G.cairo_set_line_width(cr, 1.8); G.cairo_set_source_rgba(cr, 0.34, 0.80, 1.0, c->toggle_mode ? 0.92 : 0.40); G.cairo_stroke(cr);
+        draw_centered_text(cr, ig.toggle_btn.x + ig.toggle_btn.w * 0.5, ig.toggle_btn.y + ig.toggle_btn.h * 0.5, tg_txt, 19.0, 0.95, 0.98, 1.0, 0.96);
+
+        /* Size Slider */
+        double max_sz = (c->kind == CTRL_AIM_ZONE) ? (W * 0.44) : 280.0;
+        double sz_norm = (c->rx - 30.0) / (max_sz - 30.0);
+        if (sz_norm < 0.0) sz_norm = 0.0;
+        if (sz_norm > 1.0) sz_norm = 1.0;
+        char sz_t[48];
+        snprintf(sz_t, sizeof(sz_t), "%s: %d px", g_cfg.lang_ru ? "\xD0\xA0\xD0\xB0\xD0\xB7\xD0\xBC\xD0\xB5\xD1\x80" : "Size", (int)llround(c->rx * 2.0));
+        draw_editor_slider(cr, &ig.sliders[4], sz_norm, 0.24, 0.76, 1.0, "", sz_t);
+
+        /* Right Column: Swatches + RGBA Sliders (exact Steam Link Color Picker feel!) */
+        for (int i = 0; i < 8; i++) {
+            const EditRect *sr = &ig.swatches[i];
+            cairo_rounded_rect(cr, sr->x, sr->y, sr->w, sr->h, 12.0);
+            if (kEditSwatches[i][0] < 0.5)
+                G.cairo_set_source_rgba(cr, 0.14, 0.17, 0.22, 0.95);
+            else
+                G.cairo_set_source_rgba(cr, kEditSwatches[i][1], kEditSwatches[i][2], kEditSwatches[i][3], 0.92);
+            G.cairo_fill_preserve(cr);
+            G.cairo_set_line_width(cr, 2.0);
+            G.cairo_set_source_rgba(cr, 0.95, 0.98, 1.0, 0.55);
+            G.cairo_stroke(cr);
+            if (i == 0) {
+                draw_centered_text(cr, sr->x + sr->w * 0.5, sr->y + sr->h * 0.5,
+                                   g_cfg.lang_ru ? "\xD0\xA1\xD1\x82\xD0\xBE\xD0\xBA" : "Glass", 16.0, 0.9, 0.94, 0.98, 0.92);
+            }
+        }
+        double cur_r = c->has_accent ? c->accent_r : 0.92;
+        double cur_g = c->has_accent ? c->accent_g : 0.95;
+        double cur_b = c->has_accent ? c->accent_b : 0.98;
+        double cur_a = (c->btn_alpha >= 0.20) ? c->btn_alpha : g_cfg.opacity;
+        double a_norm = (cur_a - 0.20) / 0.80;
+        if (a_norm < 0.0) a_norm = 0.0;
+        if (a_norm > 1.0) a_norm = 1.0;
+
+        char rt[32], gt[32], bt[32], at[48];
+        snprintf(rt, sizeof(rt), "R %d", (int)llround(cur_r * 255.0));
+        snprintf(gt, sizeof(gt), "G %d", (int)llround(cur_g * 255.0));
+        snprintf(bt, sizeof(bt), "B %d", (int)llround(cur_b * 255.0));
+        snprintf(at, sizeof(at), "%s %d%%", g_cfg.lang_ru ? "\xD0\x9F\xD1\x80\xD0\xBE\xD0\xB7\xD1\x80\xD0\xB0\xD1\x87\xD0\xBD." : "Opacity", (int)llround(cur_a * 100.0));
+        draw_editor_slider(cr, &ig.sliders[0], cur_r, 0.94, 0.28, 0.28, "R", rt);
+        draw_editor_slider(cr, &ig.sliders[1], cur_g, 0.22, 0.84, 0.44, "G", gt);
+        draw_editor_slider(cr, &ig.sliders[2], cur_b, 0.24, 0.56, 0.98, "B", bt);
+        draw_editor_slider(cr, &ig.sliders[3], a_norm, 0.84, 0.90, 0.98, "A", at);
+
+        /* Bottom buttons: Delete, Reset, Done */
+        cairo_rounded_rect(cr, ig.del_btn.x, ig.del_btn.y, ig.del_btn.w, ig.del_btn.h, 12.0);
+        G.cairo_set_source_rgba(cr, 0.72, 0.20, 0.24, 0.90); G.cairo_fill(cr);
+        draw_centered_text(cr, ig.del_btn.x + ig.del_btn.w * 0.5, ig.del_btn.y + ig.del_btn.h * 0.5,
+                           g_cfg.lang_ru ? "\xD0\xA3\xD0\xB4\xD0\xB0\xD0\xBB\xD0\xB8\xD1\x82\xD1\x8C" : "Delete", 21.0, 1.0, 0.97, 0.97, 0.98);
+
+        cairo_rounded_rect(cr, ig.reset_btn.x, ig.reset_btn.y, ig.reset_btn.w, ig.reset_btn.h, 12.0);
+        G.cairo_set_source_rgba(cr, 0.20, 0.25, 0.34, 0.90); G.cairo_fill(cr);
+        draw_centered_text(cr, ig.reset_btn.x + ig.reset_btn.w * 0.5, ig.reset_btn.y + ig.reset_btn.h * 0.5,
+                           g_cfg.lang_ru ? "\xD0\xA1\xD0\xB1\xD1\x80\xD0\xBE\xD1\x81 \xD1\x81\xD1\x82\xD0\xB8\xD0\xBB\xD1\x8F" : "Reset Style", 20.0, 0.92, 0.96, 1.0, 0.96);
+
+        cairo_rounded_rect(cr, ig.done_btn.x, ig.done_btn.y, ig.done_btn.w, ig.done_btn.h, 12.0);
+        G.cairo_set_source_rgba(cr, 0.16, 0.76, 0.50, 0.94); G.cairo_fill(cr);
+        draw_centered_text(cr, ig.done_btn.x + ig.done_btn.w * 0.5, ig.done_btn.y + ig.done_btn.h * 0.5,
+                           g_cfg.lang_ru ? "\xD0\x93\xD0\xBE\xD1\x82\xD0\xBE\xD0\xB2\xD0\xBE" : "Done", 22.0, 0.04, 0.16, 0.10, 0.98);
+    }
+
+    /* Submode 3: Steam Link '...' Layout Menu (Copy / Paste / Presets / Clear Blank) */
+    if (g_edit_sub == EDIT_SUB_MENU) {
+        EditRect box, items[EDIT_MENU_ITEMS];
+        compute_menu_geometry(at_top, &btns[3], &box, items);
+        cairo_rounded_rect(cr, box.x, box.y, box.w, box.h, 18.0);
+        G.cairo_set_source_rgba(cr, 0.07, 0.10, 0.15, 0.97);
+        G.cairo_fill_preserve(cr);
+        G.cairo_set_line_width(cr, 2.2);
+        G.cairo_set_source_rgba(cr, 0.30, 0.76, 1.0, 0.62);
+        G.cairo_stroke(cr);
+
+        const char *m_ru[EDIT_MENU_ITEMS] = {
+            "\xD0\x9A\xD0\xBE\xD0\xBF\xD0\xB8\xD1\x80\xD0\xBE\xD0\xB2\xD0\xB0\xD1\x82\xD1\x8C \xD1\x80\xD0\xB0\xD1\x81\xD0\xBA\xD0\xBB\xD0\xB0\xD0\xB4\xD0\xBA\xD1\x83",
+            "\xD0\x92\xD1\x81\xD1\x82\xD0\xB0\xD0\xB2\xD0\xB8\xD1\x82\xD1\x8C \xD1\x80\xD0\xB0\xD1\x81\xD0\xBA\xD0\xBB\xD0\xB0\xD0\xB4\xD0\xBA\xD1\x83",
+            "\xD0\x91\xD0\xB0\xD0\xB7\xD0\xB0: \xD0\x9F\xD0\xBE\xD0\xBB\xD0\xBD\xD1\x8B\xD0\xB9 \xD0\xBF\xD0\xB0\xD0\xB4",
+            "\xD0\x91\xD0\xB0\xD0\xB7\xD0\xB0: Steam Deck",
+            "\xD0\x91\xD0\xB0\xD0\xB7\xD0\xB0: \xD0\x93\xD0\xB8\xD0\xB1\xD1\x80\xD0\xB8\xD0\xB4 FPS",
+            "\xD0\x91\xD0\xB0\xD0\xB7\xD0\xB0: FlatOut \xD0\x93\xD0\xBE\xD0\xBD\xD0\xBA\xD0\xB8",
+            "\xD0\x9E\xD1\x87\xD0\xB8\xD1\x81\xD1\x82\xD0\xB8\xD1\x82\xD1\x8C \xD1\x8D\xD0\xBA\xD1\x80\xD0\xB0\xD0\xBD (\xD1\x81 \xD0\xBD\xD1\x83\xD0\xBB\xD1\x8F)"
+        };
+        const char *m_en[EDIT_MENU_ITEMS] = {
+            "Copy Layout",
+            "Paste Layout",
+            "Base: Full Gamepad",
+            "Base: Steam Deck",
+            "Base: Hybrid FPS",
+            "Base: FlatOut Racing",
+            "Clear Screen (Start Blank)"
+        };
+        for (int i = 0; i < EDIT_MENU_ITEMS; i++) {
+            bool dim = (i == 1 && g_edit_clip_count <= 0);
+            cairo_rounded_rect(cr, items[i].x, items[i].y, items[i].w, items[i].h, 11.0);
+            if (i == 6) G.cairo_set_source_rgba(cr, 0.56, 0.18, 0.22, 0.86);
+            else        G.cairo_set_source_rgba(cr, 0.15, 0.20, 0.28, dim ? 0.35 : 0.90);
+            G.cairo_fill(cr);
+            draw_centered_text(cr, items[i].x + items[i].w * 0.5, items[i].y + items[i].h * 0.5,
+                               g_cfg.lang_ru ? m_ru[i] : m_en[i], 20.0, 0.95, 0.98, 1.0, dim ? 0.42 : 0.96);
+        }
+    }
 }
 
 static void render_frame(void) {
@@ -2348,14 +2873,14 @@ static void render_frame(void) {
 /* =========================================================================
  * X11 Overlay Window & Gamescope Property Tracking
  * ========================================================================= */
-static uint32_t read_root_cardinal(Atom prop, bool *found) {
+static uint32_t read_win_cardinal(Window w, Atom prop, bool *found) {
     if (found) *found = false;
-    if (!g_dpy || !prop) return 0;
+    if (!g_dpy || !w || !prop) return 0;
     Atom actual_type = 0;
     int actual_fmt = 0;
     unsigned long nitems = 0, bytes_after = 0;
     unsigned char *data = NULL;
-    if (G.XGetWindowProperty(g_dpy, g_root, prop, 0, 16, 0, X_XA_CARDINAL,
+    if (G.XGetWindowProperty(g_dpy, w, prop, 0, 16, 0, X_XA_CARDINAL,
                              &actual_type, &actual_fmt, &nitems, &bytes_after, &data) == 0) {
         uint32_t val = 0;
         if (data && nitems > 0 && actual_fmt == 32) {
@@ -2367,6 +2892,33 @@ static uint32_t read_root_cardinal(Atom prop, bool *found) {
         return val;
     }
     return 0;
+}
+
+static uint32_t read_root_cardinal(Atom prop, bool *found) {
+    return read_win_cardinal(g_root, prop, found);
+}
+
+static Window find_steam_overlay_window(void) {
+    if (!g_dpy || !g_atom_focusable_windows) return 0;
+    Atom actual_type = 0;
+    int actual_fmt = 0;
+    unsigned long nitems = 0, bytes_after = 0;
+    unsigned char *data = NULL;
+    Window found_win = 0;
+    if (G.XGetWindowProperty(g_dpy, g_root, g_atom_focusable_windows, 0, 96, 0, X_XA_CARDINAL,
+                             &actual_type, &actual_fmt, &nitems, &bytes_after, &data) == 0) {
+        if (data && actual_fmt == 32) {
+            unsigned long *arr = (unsigned long *)data;
+            for (unsigned long i = 0; i + 2 < nitems; i += 3) {
+                if (arr[i + 1] == 769 && arr[i] != 0) {
+                    found_win = (Window)arr[i];
+                    break;
+                }
+            }
+        }
+        if (data) G.XFree(data);
+    }
+    return found_win;
 }
 
 static bool read_root_has_games(void) {
@@ -2396,7 +2948,23 @@ static void refresh_x11_focus(void) {
     bool ok = false;
     g_x11_focused_app = read_root_cardinal(g_atom_focused_app, &ok);
     g_x11_input_focus = read_root_cardinal(g_atom_input_focus, &ok);
+    g_x11_blur_mode = read_root_cardinal(g_atom_blur_mode, &ok);
     g_x11_has_running_game = read_root_has_games();
+
+    /* Track Steam Big Picture / QAM window (AppID 769): Gamescope sets STEAM_INPUT_FOCUS
+     * and STEAM_OVERLAY on this window whenever Steam Menu or Decky QAM opens over a game! */
+    Window sw = find_steam_overlay_window();
+    if (sw != 0 && sw != g_steam_win) {
+        g_steam_win = sw;
+        G.XSelectInput(g_dpy, g_steam_win, X_PropertyChangeM);
+    }
+    if (g_steam_win != 0) {
+        g_steam_win_input_focus = read_win_cardinal(g_steam_win, g_atom_input_focus, &ok);
+        g_steam_win_overlay = read_win_cardinal(g_steam_win, g_atom_steam_overlay, &ok);
+    } else {
+        g_steam_win_input_focus = 0;
+        g_steam_win_overlay = 0;
+    }
 
     uint32_t cvis = read_root_cardinal(g_atom_cursor_visible, &ok);
     if (ok && cvis != g_x11_cursor_visible) {
@@ -2481,10 +3049,13 @@ static bool init_x11(void) {
     g_atom_ext_overlay    = G.XInternAtom(g_dpy, "GAMESCOPE_EXTERNAL_OVERLAY", 0);
     g_atom_no_focus       = G.XInternAtom(g_dpy, "GAMESCOPE_NO_FOCUS", 0);
     g_atom_opacity        = G.XInternAtom(g_dpy, "_NET_WM_WINDOW_OPACITY", 0);
-    g_atom_focused_app    = G.XInternAtom(g_dpy, "GAMESCOPE_FOCUSED_APP", 0);
-    g_atom_input_focus    = G.XInternAtom(g_dpy, "STEAM_INPUT_FOCUS", 0);
-    g_atom_games_running  = G.XInternAtom(g_dpy, "STEAM_GAMES_RUNNING", 0);
-    g_atom_cursor_visible = G.XInternAtom(g_dpy, "GAMESCOPE_CURSOR_VISIBLE_FEEDBACK", 0);
+    g_atom_focused_app       = G.XInternAtom(g_dpy, "GAMESCOPE_FOCUSED_APP", 0);
+    g_atom_input_focus       = G.XInternAtom(g_dpy, "STEAM_INPUT_FOCUS", 0);
+    g_atom_games_running     = G.XInternAtom(g_dpy, "STEAM_GAMES_RUNNING", 0);
+    g_atom_cursor_visible    = G.XInternAtom(g_dpy, "GAMESCOPE_CURSOR_VISIBLE_FEEDBACK", 0);
+    g_atom_focusable_windows = G.XInternAtom(g_dpy, "GAMESCOPE_FOCUSABLE_WINDOWS", 0);
+    g_atom_blur_mode         = G.XInternAtom(g_dpy, "GAMESCOPE_BLUR_MODE", 0);
+    g_steam_win = 0;
 
     unsigned long one = 1;
     unsigned long zero = 0;
@@ -2556,8 +3127,10 @@ static const char *compute_visibility(bool *want_show, bool *want_pad) {
     if (g_cfg.game_hidden)
         return "hidden_for_game";
 
-    /* Authoritative Gamescope X11 focus: hide cleanly whenever Steam UI / QAM (769) is focused */
-    if (g_x11_focused_app == 769 || g_x11_input_focus == 769)
+    /* Authoritative Gamescope + Steam JS focus: hide instantly whenever Steam Menu or Decky QAM opens */
+    if (g_x11_focused_app == 769 || g_x11_input_focus == 769 ||
+        g_steam_win_input_focus != 0 || g_steam_win_overlay != 0 ||
+        g_x11_blur_mode != 0 || g_cfg.steam_menu_open)
         return "steam_overlay";
 
     bool game_active = g_cfg.decky_has_game || g_x11_has_running_game ||
@@ -2593,8 +3166,9 @@ static void release_all_touches(void) {
     g_tap_click_btn = 0;
     sync_mouse_buttons(false, false, false);
     for (int i = 0; i < g_nctrls; i++) {
-        if (g_ctrls[i].pressed) g_ctrls[i].dirty = true;
+        if (g_ctrls[i].pressed || g_ctrls[i].latched) g_ctrls[i].dirty = true;
         g_ctrls[i].pressed = false;
+        g_ctrls[i].latched = false;
         g_ctrls[i].dpad_x = 0;
         g_ctrls[i].dpad_y = 0;
         g_ctrls[i].stick_x = 0;
@@ -2655,8 +3229,9 @@ static void swallow_active_touches_and_reset_pad(void) {
     g_tap_click_btn = 0;
     sync_mouse_buttons(false, false, false);
     for (int i = 0; i < g_nctrls; i++) {
-        if (g_ctrls[i].pressed) g_ctrls[i].dirty = true;
+        if (g_ctrls[i].pressed || g_ctrls[i].latched) g_ctrls[i].dirty = true;
         g_ctrls[i].pressed = false;
+        g_ctrls[i].latched = false;
         g_ctrls[i].dpad_x = 0;
         g_ctrls[i].dpad_y = 0;
         g_ctrls[i].stick_x = 0;
@@ -2978,6 +3553,12 @@ static void sync_controls_to_gamepad(void) {
 
     for (int i = 0; i < g_nctrls; i++) {
         Control *c = &g_ctrls[i];
+        if (c->toggle_mode && c->pressed && !prev_pressed[i]) {
+            c->latched = !c->latched;
+            c->dirty = true;
+            visual_changed = true;
+        }
+        bool eff_pressed = c->toggle_mode ? c->latched : c->pressed;
         if (!c->pressed && c->active_origin) {
             c->active_origin = false;
             c->dirty = true;
@@ -2992,7 +3573,7 @@ static void sync_controls_to_gamepad(void) {
         if (c->dirty && c->kind != CTRL_AIM_ZONE) visual_changed = true;
 
         if (c->kind == CTRL_BUTTON || c->kind == CTRL_PILL || c->kind == CTRL_KEY_RECT) {
-            if (c->pressed && c->keycode > 0) {
+            if (eff_pressed && c->keycode > 0) {
                 if (c->keycode == BTN_LEFT) mouse_l = true;
                 else if (c->keycode == BTN_RIGHT) mouse_r = true;
                 else if (c->keycode == BTN_MIDDLE) mouse_m = true;
@@ -3011,15 +3592,15 @@ static void sync_controls_to_gamepad(void) {
                 g_pause_to_menu_at = now_sec() + 0.10;
             }
         } else if (c->kind == CTRL_MOUSE_BTN) {
-            if (c->pressed) {
+            if (eff_pressed) {
                 if (c->keycode == BTN_RIGHT) mouse_r = true;
                 else if (c->keycode == BTN_MIDDLE) mouse_m = true;
                 else mouse_l = true;
             }
         } else if (c->kind == CTRL_TRIGGER_L || c->kind == CTRL_PEDAL_BRAKE) {
-            if (c->pressed) lt = 255;
+            if (eff_pressed) lt = 255;
         } else if (c->kind == CTRL_TRIGGER_R || c->kind == CTRL_PEDAL_GAS) {
-            if (c->pressed) rt = 255;
+            if (eff_pressed) rt = 255;
         } else if (c->kind == CTRL_STICK_L) {
             if (!steer_bar_held && (fabs(c->stick_x) > 0.001 || fabs(c->stick_y) > 0.001 || (lx == 0 && ly == 0))) {
                 lx = c->stick_x;
@@ -3289,153 +3870,126 @@ static void transform_touch(TouchSlot *ts) {
 /* =========================================================================
  * Interactive Full-Screen Layout Editor Touch Handler
  * ========================================================================= */
-static void editor_cycle_bind(Control *c) {
-    typedef struct { ControlKind k; const char *lbl; int kc; bool acc; double r, g, b; } BindPreset;
-    static const BindPreset kBinds[] = {
-        { CTRL_BUTTON,      "A",     BTN_SOUTH,  true,  0.20, 0.83, 0.60 },
-        { CTRL_BUTTON,      "B",     BTN_EAST,   true,  0.97, 0.44, 0.44 },
-        { CTRL_BUTTON,      "X",     BTN_WEST,   true,  0.38, 0.65, 0.98 },
-        { CTRL_BUTTON,      "Y",     BTN_NORTH,  true,  0.98, 0.75, 0.14 },
-        { CTRL_PILL,        "LB",    BTN_TL,     false, 0, 0, 0 },
-        { CTRL_PILL,        "RB",    BTN_TR,     false, 0, 0, 0 },
-        { CTRL_TRIGGER_L,   "LT",    0,          true,  0.36, 0.72, 0.98 },
-        { CTRL_TRIGGER_R,   "RT",    0,          true,  0.97, 0.36, 0.36 },
-        { CTRL_BUTTON,      "L3",    BTN_THUMBL, false, 0, 0, 0 },
-        { CTRL_BUTTON,      "R3",    BTN_THUMBR, false, 0, 0, 0 },
-        { CTRL_PILL,        "VIEW",  BTN_SELECT, false, 0, 0, 0 },
-        { CTRL_PILL,        "MENU",  BTN_START,  false, 0, 0, 0 },
-        { CTRL_STICK_L,     "L",     0,          false, 0, 0, 0 },
-        { CTRL_STICK_R,     "R",     0,          false, 0, 0, 0 },
-        { CTRL_DPAD,        "DPAD",  0,          false, 0, 0, 0 },
-        { CTRL_TRACKPAD_L,  "PAD L", 0,          true,  0.36, 0.72, 0.96 },
-        { CTRL_TRACKPAD_R,  "PAD R", 0,          true,  0.36, 0.72, 0.96 },
-        { CTRL_AIM_ZONE,    "AIM",   0,          true,  0.24, 0.76, 0.98 },
-        { CTRL_PEDAL_GAS,   "GAS",   0,          true,  0.36, 0.78, 0.50 },
-        { CTRL_PEDAL_BRAKE, "BRAKE", 0,          true,  0.91, 0.27, 0.36 },
-        { CTRL_MOUSE_BTN,   "LMB",   BTN_LEFT,   true,  0.97, 0.55, 0.20 },
-        { CTRL_MOUSE_BTN,   "RMB",   BTN_RIGHT,  true,  0.36, 0.72, 0.98 },
-        { CTRL_STEAM_GUIDE, "STEAM", BTN_MODE,   false, 0, 0, 0 },
-        { CTRL_STEAM_QAM,   "\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2", 0, false, 0, 0, 0 },
-        { CTRL_QUICK_HIDE,  "HIDE",  0,          false, 0, 0, 0 },
-    };
-    const int n = (int)(sizeof(kBinds) / sizeof(kBinds[0]));
+static void editor_step_bind(Control *c, int delta) {
     int cur = -1;
-    for (int i = 0; i < n; i++) {
-        if (kBinds[i].k == c->kind && kBinds[i].kc == c->keycode) { cur = i; break; }
+    for (int i = 0; i < EDIT_TRAY_ITEMS; i++) {
+        if (kTrayItems[i].kind == c->kind && kTrayItems[i].keycode == c->keycode) { cur = i; break; }
     }
-    const BindPreset *nxt = &kBinds[(cur + 1) % n];
-    c->kind = nxt->k;
-    snprintf(c->label, sizeof(c->label), "%s", nxt->lbl);
-    c->keycode = nxt->kc;
-    c->has_accent = nxt->acc;
-    c->accent_r = nxt->r; c->accent_g = nxt->g; c->accent_b = nxt->b;
-    /* Keep sensible shape proportions when switching control family */
-    if (is_circular_kind(c->kind)) {
-        double r = (c->rx + c->ry) * 0.5;
-        if (c->kind == CTRL_STICK_L || c->kind == CTRL_STICK_R) {
-            if (r < 95.0) r = 135.0;
-        } else if (c->kind == CTRL_DPAD) {
-            if (r < 75.0) r = 105.0;
-        } else if (r > 130.0) {
-            r = 68.0;
-        }
-        c->rx = c->ry = r;
-    } else if (c->kind == CTRL_TRACKPAD_L || c->kind == CTRL_TRACKPAD_R) {
-        c->rx = c->ry = 140.0;
-    } else if (c->kind == CTRL_AIM_ZONE) {
-        c->rx = g_scr_w * 0.24;
-        c->ry = g_scr_h * 0.36;
-    } else if (c->kind == CTRL_PEDAL_GAS || c->kind == CTRL_PEDAL_BRAKE) {
-        c->rx = 110.0; c->ry = 180.0;
-    } else if (c->kind == CTRL_PILL || c->kind == CTRL_TRIGGER_L || c->kind == CTRL_TRIGGER_R ||
-               c->kind == CTRL_MOUSE_BTN || c->kind == CTRL_STEAM_GUIDE || c->kind == CTRL_STEAM_QAM ||
-               c->kind == CTRL_QUICK_HIDE) {
-        if (c->rx < 70.0) c->rx = 100.0;
-        if (c->ry < 38.0 || c->ry > 120.0) c->ry = 52.0;
+    if (cur < 0) cur = 0;
+    int nxt = (cur + delta + EDIT_TRAY_ITEMS) % EDIT_TRAY_ITEMS;
+    const TrayDef *td = &kTrayItems[nxt];
+    c->kind = td->kind;
+    snprintf(c->label, sizeof(c->label), "%s", td->label);
+    c->keycode = td->keycode;
+    c->has_accent = td->acc;
+    c->accent_r = td->r; c->accent_g = td->g; c->accent_b = td->b;
+    c->rx = td->def_rx;
+    c->ry = td->def_ry;
+}
+
+static void editor_delete_selected(void) {
+    if (g_edit_sel >= 0 && g_edit_sel < g_nctrls && g_nctrls > 1) {
+        for (int i = g_edit_sel; i < g_nctrls - 1; i++) g_ctrls[i] = g_ctrls[i + 1];
+        g_nctrls--;
+        if (g_edit_sel >= g_nctrls) g_edit_sel = g_nctrls - 1;
     }
 }
 
-static void editor_cycle_color(Control *c) {
-    static const double pal[7][4] = {
-        {0, 0, 0, 0},
-        {1, 0.20, 0.83, 0.60}, /* Emerald */
-        {1, 0.97, 0.40, 0.40}, /* Coral */
-        {1, 0.36, 0.72, 0.98}, /* Sky */
-        {1, 0.98, 0.75, 0.14}, /* Amber */
-        {1, 1.00, 0.55, 0.12}, /* Orange */
-        {1, 0.76, 0.48, 0.98}, /* Violet */
-    };
-    int cur = 0;
-    if (c->has_accent) {
-        double best = 1e9;
-        for (int i = 1; i < 7; i++) {
-            double d = fabs(c->accent_r - pal[i][1]) + fabs(c->accent_g - pal[i][2]) + fabs(c->accent_b - pal[i][3]);
-            if (d < best) { best = d; cur = i; }
-        }
+static int editor_spawn_tray_item(int idx, double cx, double cy) {
+    if (idx < 0 || idx >= EDIT_TRAY_ITEMS || g_nctrls >= MAX_CONTROLS) return -1;
+    const TrayDef *td = &kTrayItems[idx];
+    return add_ctrl_px(td->kind, td->label, td->keycode, cx, cy,
+                       td->def_rx, td->def_ry, td->acc, td->r, td->g, td->b);
+}
+
+static void editor_apply_slider(Control *c, int sl, const EditRect *r, double sx) {
+    double v = (r->w > 1.0) ? ((sx - r->x) / r->w) : 0.0;
+    if (v < 0.0) v = 0.0;
+    if (v > 1.0) v = 1.0;
+    if (sl == 0) { c->has_accent = true; c->accent_r = v; }
+    else if (sl == 1) { c->has_accent = true; c->accent_g = v; }
+    else if (sl == 2) { c->has_accent = true; c->accent_b = v; }
+    else if (sl == 3) { c->btn_alpha = 0.20 + v * 0.80; }
+    else if (sl == 4) {
+        double max_sz = (c->kind == CTRL_AIM_ZONE) ? (g_win_w * 0.44) : 280.0;
+        double ratio = (c->rx > 1.0) ? (c->ry / c->rx) : 1.0;
+        double nrx = 30.0 + v * (max_sz - 30.0);
+        c->rx = nrx;
+        c->ry = is_circular_kind(c->kind) ? nrx : (nrx * ratio);
+        if (c->ry < 22.0) c->ry = 22.0;
+        if (c->ry > g_scr_h * 0.45) c->ry = g_scr_h * 0.45;
     }
-    int nxt = (cur + 1) % 7;
-    c->has_accent = (pal[nxt][0] > 0.5);
-    c->accent_r = pal[nxt][1]; c->accent_g = pal[nxt][2]; c->accent_b = pal[nxt][3];
+}
+
+static void editor_run_menu_item(int item) {
+    if (item == 0) {
+        /* Copy current layout */
+        g_edit_clip_count = g_nctrls;
+        for (int i = 0; i < g_nctrls; i++) g_edit_clipboard[i] = g_ctrls[i];
+    } else if (item == 1 && g_edit_clip_count > 0) {
+        /* Paste clipboard layout */
+        g_nctrls = g_edit_clip_count;
+        for (int i = 0; i < g_nctrls; i++) g_ctrls[i] = g_edit_clipboard[i];
+        g_edit_sel = g_nctrls > 0 ? 0 : -1;
+    } else if (item >= 2 && item <= 5) {
+        LayoutPreset lp = (item == 2) ? LAYOUT_FULL :
+                          (item == 3) ? LAYOUT_STEAMDECK :
+                          (item == 4) ? LAYOUT_HYBRID_FPS : LAYOUT_FLATOUT;
+        g_cfg.gameplay_layout = lp;
+        g_in_menu_mode = false;
+        rebuild_layout();
+        g_edit_sel = g_nctrls > 0 ? 0 : -1;
+    } else if (item == 6) {
+        /* Clear screen (start blank with only top bar STEAM / ... / HIDE) */
+        g_nctrls = 0;
+        g_steer_l_idx = g_steer_r_idx = -1;
+        add_top_bar(false);
+        g_edit_sel = -1;
+    }
+    g_edit_sub = EDIT_SUB_CANVAS;
+    g_dirty = true;
+    g_full_redraw = true;
 }
 
 static void editor_run_toolbar_action(int btn) {
     if (btn == 0) {
-        /* + ADD new control right at screen center (cycling popular control types) */
-        if (g_nctrls < MAX_CONTROLS) {
-            int cyc = g_edit_add_cycle++ % 6;
-            double cx = g_win_w * 0.50, cy = g_scr_h * 0.48;
-            int idx = -1;
-            if (cyc == 0) idx = add_ctrl_px(CTRL_BUTTON, "A", BTN_SOUTH, cx, cy, 68, 68, true, 0.20, 0.83, 0.60);
-            else if (cyc == 1) idx = add_ctrl_px(CTRL_TRIGGER_R, "RT", 0, cx, cy, 108, 64, true, 0.97, 0.36, 0.36);
-            else if (cyc == 2) idx = add_ctrl_px(CTRL_TRACKPAD_R, "PAD R", 0, cx, cy, 140, 140, true, 0.36, 0.72, 0.96);
-            else if (cyc == 3) idx = add_ctrl_px(CTRL_STICK_L, "L", 0, cx, cy, 150, 150, false, 0, 0, 0);
-            else if (cyc == 4) idx = add_ctrl_px(CTRL_DPAD, "DPAD", 0, cx, cy, 110, 110, false, 0, 0, 0);
-            else idx = add_ctrl_px(CTRL_AIM_ZONE, "AIM", 0, g_win_w * 0.73, g_scr_h * 0.50, g_win_w * 0.24, g_scr_h * 0.36, true, 0.24, 0.76, 0.98);
-            if (idx >= 0) g_edit_sel = idx;
-        }
-    } else if (btn == 1 || btn == 2) {
-        /* SIZE - / SIZE + */
+        /* + TRAY */
+        g_edit_sub = (g_edit_sub == EDIT_SUB_TRAY) ? EDIT_SUB_CANVAS : EDIT_SUB_TRAY;
+        g_edit_tray_item = -1;
+    } else if (btn == 1) {
+        /* INSPECT selected control */
         if (g_edit_sel >= 0 && g_edit_sel < g_nctrls) {
-            Control *c = &g_ctrls[g_edit_sel];
-            double mult = (btn == 1) ? 0.90 : 1.11;
-            double max_rx = (c->kind == CTRL_AIM_ZONE) ? (g_win_w * 0.48) : (g_scr_h * 0.28);
-            double max_ry = (c->kind == CTRL_AIM_ZONE) ? (g_scr_h * 0.46) : (g_scr_h * 0.28);
-            double nrx = c->rx * mult, nry = c->ry * mult;
-            if (nrx < 28.0) nrx = 28.0;
-            if (nry < 22.0) nry = 22.0;
-            if (nrx > max_rx) nrx = max_rx;
-            if (nry > max_ry) nry = max_ry;
-            c->rx = nrx;
-            c->ry = is_circular_kind(c->kind) ? nrx : nry;
+            g_edit_sub = (g_edit_sub == EDIT_SUB_INSPECTOR) ? EDIT_SUB_CANVAS : EDIT_SUB_INSPECTOR;
+        }
+    } else if (btn == 2) {
+        /* CLONE selected control */
+        if (g_edit_sel >= 0 && g_edit_sel < g_nctrls && g_nctrls < MAX_CONTROLS) {
+            Control dup = g_ctrls[g_edit_sel];
+            dup.cx += 75.0; dup.cy -= 55.0;
+            if (dup.cx > g_win_w - dup.rx - 16.0) dup.cx = g_ctrls[g_edit_sel].cx - 75.0;
+            if (dup.cy < dup.ry + 16.0) dup.cy = g_ctrls[g_edit_sel].cy + 55.0;
+            dup.orig_x = dup.cx; dup.orig_y = dup.cy;
+            g_ctrls[g_nctrls] = dup;
+            g_edit_sel = g_nctrls++;
+            g_edit_sub = EDIT_SUB_CANVAS;
         }
     } else if (btn == 3) {
-        /* BIND */
-        if (g_edit_sel >= 0 && g_edit_sel < g_nctrls) {
-            editor_cycle_bind(&g_ctrls[g_edit_sel]);
-        }
+        /* ... Layout Menu */
+        g_edit_sub = (g_edit_sub == EDIT_SUB_MENU) ? EDIT_SUB_CANVAS : EDIT_SUB_MENU;
     } else if (btn == 4) {
-        /* COLOR */
-        if (g_edit_sel >= 0 && g_edit_sel < g_nctrls) {
-            editor_cycle_color(&g_ctrls[g_edit_sel]);
-        }
-    } else if (btn == 5) {
-        /* DELETE */
-        if (g_edit_sel >= 0 && g_edit_sel < g_nctrls && g_nctrls > 1) {
-            for (int i = g_edit_sel; i < g_nctrls - 1; i++) g_ctrls[i] = g_ctrls[i + 1];
-            g_nctrls--;
-            if (g_edit_sel >= g_nctrls) g_edit_sel = g_nctrls - 1;
-        }
-    } else if (btn == 6) {
         /* CANCEL */
         g_cfg.edit_mode = false;
+        g_edit_sub = EDIT_SUB_CANVAS;
         g_edit_sel = -1;
         g_edit_drag_slot = -1;
+        g_edit_resize_corner = -1;
+        g_edit_trash_hover = false;
         g_edit_btn_pressed = -1;
         release_all_touches();
         rebuild_layout();
         apply_visibility();
         return;
-    } else if (btn == 7) {
+    } else if (btn == 5) {
         /* SAVE */
         export_layout_file(g_edited_layout_path);
         export_layout_file(g_custom_layout_path);
@@ -3444,8 +3998,11 @@ static void editor_run_toolbar_action(int btn) {
         g_cfg.gameplay_layout = LAYOUT_CUSTOM;
         g_in_menu_mode = false;
         g_cfg.edit_mode = false;
+        g_edit_sub = EDIT_SUB_CANVAS;
         g_edit_sel = -1;
         g_edit_drag_slot = -1;
+        g_edit_resize_corner = -1;
+        g_edit_trash_hover = false;
         g_edit_btn_pressed = -1;
         release_all_touches();
         rebuild_layout();
@@ -3461,28 +4018,217 @@ static void handle_editor_syn_report(void) {
     bool at_top = false;
     compute_editor_bar(btns, &at_top);
 
-    bool any_active = false;
+    /* Count active touches for 2-finger pinch-to-resize on canvas */
+    int active_slots[MAX_SLOTS];
+    int n_active = 0;
+    for (int s = 0; s < MAX_SLOTS; s++) {
+        if (g_slots[s].active) active_slots[n_active++] = s;
+    }
+
+    if (g_edit_sub == EDIT_SUB_CANVAS && n_active == 2 && g_edit_sel >= 0 && g_edit_sel < g_nctrls) {
+        TouchSlot *a = &g_slots[active_slots[0]];
+        TouchSlot *b = &g_slots[active_slots[1]];
+        double dist = hypot(a->sx - b->sx, a->sy - b->sy);
+        if (dist > 40.0) {
+            Control *c = &g_ctrls[g_edit_sel];
+            if (!g_edit_pinch_active) {
+                g_edit_pinch_active = true;
+                g_edit_pinch_d0 = dist;
+                g_edit_pinch_rx0 = c->rx;
+                g_edit_pinch_ry0 = c->ry;
+                g_edit_drag_slot = -1;
+                g_edit_resize_corner = -1;
+                a->owner_ctrl = b->owner_ctrl = OWNER_EDITOR_BAR;
+            } else if (g_edit_pinch_d0 > 20.0) {
+                double ratio = dist / g_edit_pinch_d0;
+                double max_rx = (c->kind == CTRL_AIM_ZONE) ? (g_win_w * 0.48) : (g_scr_h * 0.28);
+                double max_ry = (c->kind == CTRL_AIM_ZONE) ? (g_scr_h * 0.46) : (g_scr_h * 0.28);
+                double nrx = g_edit_pinch_rx0 * ratio;
+                double nry = g_edit_pinch_ry0 * ratio;
+                if (nrx < 28.0) nrx = 28.0;
+                if (nry < 22.0) nry = 22.0;
+                if (nrx > max_rx) nrx = max_rx;
+                if (nry > max_ry) nry = max_ry;
+                c->rx = nrx;
+                c->ry = is_circular_kind(c->kind) ? nrx : nry;
+                g_dirty = true;
+                g_full_redraw = true;
+                if (g_mapped) render_frame();
+                return;
+            }
+        }
+    } else {
+        g_edit_pinch_active = false;
+    }
+
     for (int s = 0; s < MAX_SLOTS; s++) {
         TouchSlot *ts = &g_slots[s];
         if (!ts->active) {
             if (s == g_edit_drag_slot) {
+                if (g_edit_trash_hover && g_edit_resize_corner < 0) {
+                    editor_delete_selected();
+                }
                 g_edit_drag_slot = -1;
+                g_edit_resize_corner = -1;
+                g_edit_trash_hover = false;
                 g_edit_btn_pressed = -1;
                 g_dirty = true;
                 g_full_redraw = true;
             }
+            if (s == g_edit_tray_slot) {
+                /* Quick tap inside tray -> spawn at screen center & close tray */
+                if (g_edit_sub == EDIT_SUB_TRAY && g_edit_tray_item >= 0) {
+                    int ni = editor_spawn_tray_item(g_edit_tray_item, g_win_w * 0.5, g_scr_h * 0.48);
+                    if (ni >= 0) g_edit_sel = ni;
+                    g_edit_sub = EDIT_SUB_CANVAS;
+                }
+                g_edit_tray_slot = -1;
+                g_edit_tray_item = -1;
+                g_dirty = true;
+                g_full_redraw = true;
+            }
+            if (s == g_edit_insp_slot) {
+                g_edit_insp_slot = -1;
+                g_edit_insp_slider = -1;
+            }
             continue;
         }
-        any_active = true;
-        if (ts->owner_ctrl == OWNER_UNDECIDED) {
-            /* 1. Check toolbar buttons first */
-            int hit_btn = -1;
-            for (int b = 0; b < EDIT_BTN_COUNT; b++) {
-                if (ts->sx >= btns[b].x - 6.0 && ts->sx <= btns[b].x + btns[b].w + 6.0 &&
-                    ts->sy >= btns[b].y - 6.0 && ts->sy <= btns[b].y + btns[b].h + 6.0) {
-                    hit_btn = b;
+
+        /* --- Submode 1: Steam Link Visual Control Tray --- */
+        if (g_edit_sub == EDIT_SUB_TRAY) {
+            EditRect panel, close_btn, cells[EDIT_TRAY_ITEMS];
+            compute_tray_geometry(&panel, &close_btn, cells);
+            if (ts->owner_ctrl == OWNER_UNDECIDED) {
+                ts->owner_ctrl = OWNER_EDITOR_BAR;
+                if (edit_in_rect(ts->sx, ts->sy, &close_btn, 10.0) || !edit_in_rect(ts->sx, ts->sy, &panel, 0.0)) {
+                    g_edit_sub = EDIT_SUB_CANVAS;
+                    g_dirty = true; g_full_redraw = true;
                     break;
                 }
+                for (int i = 0; i < EDIT_TRAY_ITEMS; i++) {
+                    if (edit_in_rect(ts->sx, ts->sy, &cells[i], 4.0)) {
+                        g_edit_tray_slot = s;
+                        g_edit_tray_item = i;
+                        g_dirty = true; g_full_redraw = true;
+                        break;
+                    }
+                }
+            } else if (s == g_edit_tray_slot && g_edit_tray_item >= 0) {
+                /* Steam Link Drag-Out: dragging >18px immediately minimizes tray and puts new control under finger! */
+                if (hypot(ts->sx - ts->down_sx, ts->sy - ts->down_sy) > 18.0) {
+                    int ni = editor_spawn_tray_item(g_edit_tray_item, ts->sx, ts->sy);
+                    g_edit_tray_slot = -1;
+                    g_edit_tray_item = -1;
+                    g_edit_sub = EDIT_SUB_CANVAS;
+                    if (ni >= 0) {
+                        g_edit_sel = ni;
+                        g_edit_drag_slot = s;
+                        g_edit_resize_corner = -1;
+                        g_edit_drag_ox = 0.0;
+                        g_edit_drag_oy = 0.0;
+                        ts->owner_ctrl = ni;
+                    }
+                    g_dirty = true; g_full_redraw = true;
+                    break;
+                }
+            }
+            continue;
+        }
+
+        /* --- Submode 2: Steam Link Per-Button Inspector & RGBA Picker --- */
+        if (g_edit_sub == EDIT_SUB_INSPECTOR && g_edit_sel >= 0 && g_edit_sel < g_nctrls) {
+            InspGeom ig;
+            compute_inspector_geometry(&ig);
+            Control *c = &g_ctrls[g_edit_sel];
+            if (ts->owner_ctrl == OWNER_UNDECIDED) {
+                ts->owner_ctrl = OWNER_EDITOR_BAR;
+                if (edit_in_rect(ts->sx, ts->sy, &ig.close_btn, 10.0) ||
+                    edit_in_rect(ts->sx, ts->sy, &ig.done_btn, 6.0) ||
+                    !edit_in_rect(ts->sx, ts->sy, &ig.panel, 0.0)) {
+                    g_edit_sub = EDIT_SUB_CANVAS;
+                    g_dirty = true; g_full_redraw = true;
+                    break;
+                }
+                if (edit_in_rect(ts->sx, ts->sy, &ig.del_btn, 4.0)) {
+                    editor_delete_selected();
+                    g_edit_sub = EDIT_SUB_CANVAS;
+                    g_dirty = true; g_full_redraw = true;
+                    break;
+                }
+                if (edit_in_rect(ts->sx, ts->sy, &ig.reset_btn, 4.0)) {
+                    c->has_accent = false; c->btn_alpha = 0.0; c->custom_shape = 0; c->toggle_mode = false;
+                    g_dirty = true; g_full_redraw = true;
+                    continue;
+                }
+                if (edit_in_rect(ts->sx, ts->sy, &ig.bind_prev, 6.0)) {
+                    editor_step_bind(c, -1); g_dirty = true; g_full_redraw = true; continue;
+                }
+                if (edit_in_rect(ts->sx, ts->sy, &ig.bind_next, 6.0)) {
+                    editor_step_bind(c, +1); g_dirty = true; g_full_redraw = true; continue;
+                }
+                if (edit_in_rect(ts->sx, ts->sy, &ig.shape_btn, 4.0)) {
+                    c->custom_shape = (c->custom_shape + 1) % 3; g_dirty = true; g_full_redraw = true; continue;
+                }
+                if (edit_in_rect(ts->sx, ts->sy, &ig.toggle_btn, 4.0)) {
+                    c->toggle_mode = !c->toggle_mode; g_dirty = true; g_full_redraw = true; continue;
+                }
+                bool hit_sw = false;
+                for (int k = 0; k < 8; k++) {
+                    if (edit_in_rect(ts->sx, ts->sy, &ig.swatches[k], 4.0)) {
+                        c->has_accent = (kEditSwatches[k][0] > 0.5);
+                        c->accent_r = kEditSwatches[k][1];
+                        c->accent_g = kEditSwatches[k][2];
+                        c->accent_b = kEditSwatches[k][3];
+                        hit_sw = true; g_dirty = true; g_full_redraw = true;
+                        break;
+                    }
+                }
+                if (hit_sw) continue;
+                for (int sl = 0; sl < 5; sl++) {
+                    if (edit_in_rect(ts->sx, ts->sy, &ig.sliders[sl], 18.0)) {
+                        g_edit_insp_slot = s;
+                        g_edit_insp_slider = sl;
+                        editor_apply_slider(c, sl, &ig.sliders[sl], ts->sx);
+                        g_dirty = true; g_full_redraw = true;
+                        break;
+                    }
+                }
+            } else if (s == g_edit_insp_slot && g_edit_insp_slider >= 0 && g_edit_insp_slider < 5) {
+                editor_apply_slider(c, g_edit_insp_slider, &ig.sliders[g_edit_insp_slider], ts->sx);
+                g_dirty = true; g_full_redraw = true;
+            }
+            continue;
+        }
+
+        /* --- Submode 3: Steam Link '...' Layout Menu --- */
+        if (g_edit_sub == EDIT_SUB_MENU) {
+            if (ts->owner_ctrl == OWNER_UNDECIDED) {
+                ts->owner_ctrl = OWNER_EDITOR_BAR;
+                EditRect box, items[EDIT_MENU_ITEMS];
+                compute_menu_geometry(at_top, &btns[3], &box, items);
+                bool hit = false;
+                for (int i = 0; i < EDIT_MENU_ITEMS; i++) {
+                    if (edit_in_rect(ts->sx, ts->sy, &items[i], 4.0)) {
+                        editor_run_menu_item(i);
+                        hit = true;
+                        break;
+                    }
+                }
+                if (!hit) {
+                    g_edit_sub = EDIT_SUB_CANVAS;
+                    g_dirty = true; g_full_redraw = true;
+                }
+                break;
+            }
+            continue;
+        }
+
+        /* --- Submode 0: Direct Canvas Move, Corner Resize & Drag-to-Trash --- */
+        if (ts->owner_ctrl == OWNER_UNDECIDED) {
+            /* 1. Dock toolbar buttons */
+            int hit_btn = -1;
+            for (int b = 0; b < EDIT_BTN_COUNT; b++) {
+                if (edit_in_rect(ts->sx, ts->sy, &btns[b], 6.0)) { hit_btn = b; break; }
             }
             if (hit_btn >= 0) {
                 ts->owner_ctrl = OWNER_EDITOR_BAR;
@@ -3490,49 +4236,90 @@ static void handle_editor_syn_report(void) {
                 editor_run_toolbar_action(hit_btn);
                 return;
             }
-            /* 2. Check controls (buttons on top of aim zones) */
+            /* 2. Corner resize handles on currently selected control */
+            if (g_edit_sel >= 0 && g_edit_sel < g_nctrls) {
+                Control *c = &g_ctrls[g_edit_sel];
+                double x = c->cx - c->rx - 10.0, y = c->cy - c->ry - 10.0;
+                double w = (c->rx + 10.0) * 2.0, h = (c->ry + 10.0) * 2.0;
+                double corners[4][2] = {{x, y}, {x + w, y}, {x, y + h}, {x + w, y + h}};
+                int hit_c = -1;
+                for (int k = 0; k < 4; k++) {
+                    if (hypot(ts->sx - corners[k][0], ts->sy - corners[k][1]) <= 36.0) {
+                        hit_c = k; break;
+                    }
+                }
+                if (hit_c >= 0) {
+                    ts->owner_ctrl = g_edit_sel;
+                    g_edit_drag_slot = s;
+                    g_edit_resize_corner = hit_c;
+                    g_dirty = true; g_full_redraw = true;
+                    continue;
+                }
+            }
+            /* 3. Select & drag control */
             int ci = hit_test_control(ts->sx, ts->sy);
             if (ci >= 0 && ci < g_nctrls) {
                 ts->owner_ctrl = ci;
                 g_edit_sel = ci;
                 g_edit_drag_slot = s;
+                g_edit_resize_corner = -1;
                 g_edit_drag_ox = g_ctrls[ci].cx - ts->sx;
                 g_edit_drag_oy = g_ctrls[ci].cy - ts->sy;
-                g_dirty = true;
-                g_full_redraw = true;
+                g_dirty = true; g_full_redraw = true;
             } else {
                 ts->owner_ctrl = OWNER_PASSTHROUGH;
                 g_edit_sel = -1;
-                g_dirty = true;
-                g_full_redraw = true;
+                g_dirty = true; g_full_redraw = true;
             }
         } else if (s == g_edit_drag_slot && g_edit_sel >= 0 && g_edit_sel < g_nctrls) {
             Control *c = &g_ctrls[g_edit_sel];
-            double nx = ts->sx + g_edit_drag_ox;
-            double ny = ts->sy + g_edit_drag_oy;
-            /* Gentle 0.5% grid snapping for crisp alignment */
-            double step_x = (double)g_win_w * 0.005;
-            double step_y = (double)g_scr_h * 0.005;
-            nx = round(nx / step_x) * step_x;
-            ny = round(ny / step_y) * step_y;
-            double min_x = c->rx * 0.5 + 8.0, max_x = g_win_w - c->rx * 0.5 - 8.0;
-            double min_y = c->ry * 0.5 + 8.0, max_y = g_scr_h - c->ry * 0.5 - 8.0;
-            if (nx < min_x) nx = min_x;
-            if (nx > max_x) nx = max_x;
-            if (ny < min_y) ny = min_y;
-            if (ny > max_y) ny = max_y;
-            if (fabs(nx - c->cx) > 0.5 || fabs(ny - c->cy) > 0.5) {
-                c->cx = c->orig_x = nx;
-                c->cy = c->orig_y = ny;
-                g_dirty = true;
-                g_full_redraw = true;
+            if (g_edit_resize_corner >= 0) {
+                /* Direct corner-handle drag resize */
+                double max_rx = (c->kind == CTRL_AIM_ZONE) ? (g_win_w * 0.48) : (g_scr_h * 0.28);
+                double max_ry = (c->kind == CTRL_AIM_ZONE) ? (g_scr_h * 0.46) : (g_scr_h * 0.28);
+                double nrx = fabs(ts->sx - c->cx) - 8.0;
+                double nry = fabs(ts->sy - c->cy) - 8.0;
+                if (is_circular_kind(c->kind)) {
+                    double r = hypot(ts->sx - c->cx, ts->sy - c->cy) * 0.7071 - 8.0;
+                    if (r < 28.0) r = 28.0;
+                    if (r > max_rx) r = max_rx;
+                    c->rx = c->ry = r;
+                } else {
+                    if (nrx < 28.0) nrx = 28.0;
+                    if (nry < 22.0) nry = 22.0;
+                    if (nrx > max_rx) nrx = max_rx;
+                    if (nry > max_ry) nry = max_ry;
+                    c->rx = nrx; c->ry = nry;
+                }
+                g_dirty = true; g_full_redraw = true;
+            } else {
+                /* Move with gentle 0.5% grid snapping + Drag-to-Trash check */
+                double nx = ts->sx + g_edit_drag_ox;
+                double ny = ts->sy + g_edit_drag_oy;
+                double step_x = (double)g_win_w * 0.005;
+                double step_y = (double)g_scr_h * 0.005;
+                nx = round(nx / step_x) * step_x;
+                ny = round(ny / step_y) * step_y;
+                double min_x = c->rx * 0.5 + 8.0, max_x = g_win_w - c->rx * 0.5 - 8.0;
+                double min_y = c->ry * 0.5 + 8.0, max_y = g_scr_h - c->ry * 0.5 - 8.0;
+                if (nx < min_x) nx = min_x;
+                if (nx > max_x) nx = max_x;
+                if (ny < min_y) ny = min_y;
+                if (ny > max_y) ny = max_y;
+                EditRect tr = compute_trash_rect(at_top);
+                bool th = (g_nctrls > 1) && edit_in_rect(ts->sx, ts->sy, &tr, 14.0);
+                if (fabs(nx - c->cx) > 0.5 || fabs(ny - c->cy) > 0.5 || th != g_edit_trash_hover) {
+                    c->cx = c->orig_x = nx;
+                    c->cy = c->orig_y = ny;
+                    g_edit_trash_hover = th;
+                    g_dirty = true; g_full_redraw = true;
+                }
             }
         }
     }
-    if (!any_active && g_edit_btn_pressed >= 0) {
+    if (n_active == 0 && g_edit_btn_pressed >= 0) {
         g_edit_btn_pressed = -1;
-        g_dirty = true;
-        g_full_redraw = true;
+        g_dirty = true; g_full_redraw = true;
     }
     if (g_mapped && g_dirty) render_frame();
 }
@@ -3878,8 +4665,16 @@ static void handle_ipc_client(int cfd) {
             bool ne = (atoi(v) != 0);
             if (ne != g_cfg.edit_mode) {
                 g_cfg.edit_mode = ne;
+                g_edit_sub = EDIT_SUB_CANVAS;
                 g_edit_sel = ne && g_nctrls > 0 ? 0 : -1;
                 g_edit_drag_slot = -1;
+                g_edit_resize_corner = -1;
+                g_edit_trash_hover = false;
+                g_edit_pinch_active = false;
+                g_edit_tray_slot = -1;
+                g_edit_tray_item = -1;
+                g_edit_insp_slider = -1;
+                g_edit_insp_slot = -1;
                 g_edit_btn_pressed = -1;
                 if (ne) {
                     g_in_menu_mode = false;
@@ -3904,6 +4699,7 @@ static void handle_ipc_client(int cfd) {
         } else if (strcmp(k, "export_current") == 0) {
             if (atoi(v) != 0) export_layout_file(g_current_layout_path);
         } else if (strcmp(k, "game_hidden") == 0) g_cfg.game_hidden = (atoi(v) != 0);
+        else if (strcmp(k, "steam_menu_open") == 0) g_cfg.steam_menu_open = (atoi(v) != 0);
         else if (strcmp(k, "quick_hide") == 0) {
             bool nq = (atoi(v) != 0);
             if (nq != g_quick_hidden) {
@@ -4095,11 +4891,17 @@ int main(int argc, char **argv) {
                     while (g_dpy && !g_x11_lost && G.XPending(g_dpy) > 0) {
                         XEventAny ev;
                         G.XNextEvent(g_dpy, &ev);
-                        if (ev.type == X_PropertyNotify && ev.window == g_root &&
-                            (ev.atom == g_atom_focused_app ||
-                             ev.atom == g_atom_input_focus ||
-                             ev.atom == g_atom_games_running ||
-                             ev.atom == g_atom_cursor_visible)) {
+                        if (ev.type == X_PropertyNotify &&
+                            ((ev.window == g_root &&
+                              (ev.atom == g_atom_focused_app ||
+                               ev.atom == g_atom_input_focus ||
+                               ev.atom == g_atom_games_running ||
+                               ev.atom == g_atom_cursor_visible ||
+                               ev.atom == g_atom_focusable_windows ||
+                               ev.atom == g_atom_blur_mode)) ||
+                             (g_steam_win != 0 && ev.window == g_steam_win &&
+                              (ev.atom == g_atom_input_focus ||
+                               ev.atom == g_atom_steam_overlay)))) {
                             focus_dirty = true;
                         }
                     }

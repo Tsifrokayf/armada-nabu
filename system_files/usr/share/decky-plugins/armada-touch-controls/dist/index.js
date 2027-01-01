@@ -73,8 +73,8 @@ const STRINGS_RU = {
     gameLayoutLabel: "Раскладка для этой игры",
     gameLayoutAuto: (det) => `Авто (${det})`,
     noRunningGameDesc: "Запустите игру, чтобы сохранить настройки отдельно для неё",
-    openEditorBtn: "Открыть редактор на экране",
-    openEditorDesc: "Перетаскивайте кнопки пальцем, меняйте размер, цвет и действия прямо поверх экрана",
+    openEditorBtn: "Открыть редактор (стиль Steam Link)",
+    openEditorDesc: "Лоток элементов (перетаскивание на экран), ресайз за углы/щипком, RGBA-цвет, прозрачность и фиксация каждой кнопки",
     closeEditorBtn: "Закрыть редактор",
     saveGameBtn: "Сохранить профиль игры",
     saveGameSaved: "Профиль игры сохранён ✓",
@@ -189,8 +189,8 @@ const STRINGS_EN = {
     gameLayoutLabel: "Layout for this game",
     gameLayoutAuto: (det) => `Auto (${det})`,
     noRunningGameDesc: "Launch a game to save a dedicated per-game profile",
-    openEditorBtn: "Open On-Screen Layout Editor",
-    openEditorDesc: "Drag, resize, rebind, color, add or delete any control directly over the screen",
+    openEditorBtn: "Open Layout Editor (Steam Link Style)",
+    openEditorDesc: "Drag-out control tray, corner/pinch resize, drag-to-trash, per-button RGBA color, opacity, shape & toggle latch",
     closeEditorBtn: "Exit Editor",
     saveGameBtn: "Save Profile for This Game",
     saveGameSaved: "Game profile saved ✓",
@@ -1482,11 +1482,25 @@ const GamepadIcon = () =>
 
 const index = definePlugin(() => {
     let lastKey = "";
+    const detectSteamMenuOpen = () => {
+        try {
+            const ms = window.SteamUIStore?.WindowStore?.GamepadUIMainWindowInstance?.MenuStore;
+            if (ms) {
+                if (ms.m_eOpenSideMenu && ms.m_eOpenSideMenu !== 0) return true;
+                if (typeof ms.IsSideMenuVisible === "function" && (ms.IsSideMenuVisible(1) || ms.IsSideMenuVisible(2))) {
+                    return true;
+                }
+            }
+        } catch {}
+        return false;
+    };
+
     const syncRunningGame = () => {
         const g = getRunningGame();
         const isRu = detectIsRu();
         const nick = getSteamNick();
-        const key = `${isRu ? 1 : 0}|${nick}|${g ? `${g.appid}:${g.name}:${(g.tags || []).join(",")}` : ""}`;
+        const menuOpen = detectSteamMenuOpen();
+        const key = `${isRu ? 1 : 0}|${menuOpen ? 1 : 0}|${nick}|${g ? `${g.appid}:${g.name}:${(g.tags || []).join(",")}` : ""}`;
         if (key === lastKey) return;
         lastKey = key;
         callBackend(
@@ -1494,7 +1508,7 @@ const index = definePlugin(() => {
             g ? g.appid : "",
             g ? g.name : "",
             Boolean(g),
-            null,
+            menuOpen,
             g ? g.tags : [],
             isRu,
             nick
@@ -1502,7 +1516,7 @@ const index = definePlugin(() => {
     };
 
     syncRunningGame();
-    const watcher = window.setInterval(syncRunningGame, 750);
+    const watcher = window.setInterval(syncRunningGame, 250);
 
     return {
         name: manifest.name,

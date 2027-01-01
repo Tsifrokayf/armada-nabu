@@ -43,10 +43,29 @@ function detectIsRu() {
     return false;
 }
 
+const DEFAULT_MANUAL = {
+    compat_tool: "auto",
+    fex_profile: "auto",
+    cores: "big",
+    gs_filter: -1,
+    dxvk_float_emulation: "auto",
+    present_mode: "auto",
+    max_frame_latency: 0,
+    compiler_threads: 0,
+    dxvk_async: "auto",
+    large_address_aware: "auto",
+    turnip_cache_fix: true,
+    steam_res_override: "auto",
+    effects: {},
+};
+
 const STRINGS_RU = {
     title: "Автооптимизатор игр",
     hwNoNpu: "без Vela NPU",
     hwHasNpu: "Vela NPU",
+    newGamesAutoOn: "Авто для новых игр: ВКЛ",
+    newGamesAutoOff: "Авто для новых игр: ВЫКЛ",
+    recentAuto: (name) => `Авто-оптимизирована новая игра: ${name}`,
     secLive: "Телеметрия в игре",
     lblGameGpu: "GPU игры",
     lblGsGpu: "GPU Gamescope",
@@ -55,12 +74,11 @@ const STRINGS_RU = {
     layerClean: "Чисто",
     layerVela: "Vela GPU!",
     layerMh: "2× MangoHud",
-    secActiveGame: "Настройка игры",
+    secActiveGame: "Настройка выбранной игры",
     runningTag: "ЗАПУЩЕНА",
     conflictsNone: "Конфликтов нет · оптимально",
-    conflictsFound: (n) => `Найдено проблем: ${n}`,
-    lblProfile: "Профиль",
-    lblRes: "Разрешение",
+    lblProfile: "Профиль производительности",
+    lblRes: "Разрешение рендера",
     modes: {
         auto: "Авто",
         performance: "Макс FPS",
@@ -70,28 +88,65 @@ const STRINGS_RU = {
         off: "Выкл",
     },
     resAuto: "Авто",
-    btnApply: "Применить",
+    btnOptimizeThis: "Оптимизировать эту игру",
     btnApplying: "Применение...",
     btnRestore: "Сброс",
+    btnOptShort: "Опт.",
+    btnEffectsOpen: (n) => `Эффекты игры (${n})`,
+    btnEffectsNone: "Эффекты игры (нет конфига)",
+    btnAdvanced: "Расширенные ручные настройки",
+    cfgFileLbl: "Конфиг:",
+    cfgBackupBadge: "Бэкап .orig.bak",
+    cfgAutoOpt: "Авто",
+    cfgLivePrefix: "сейчас:",
+    btnResetEffects: "Все эффекты в Авто",
+    btnApplyDrawer: "Применить настройки к игре",
+    advProton: "Proton / Рантайм",
+    advFex: "Профиль FEX-Emu",
+    advCores: "Ядра CPU",
+    advCoresBig: "Big+Prime (4–7)",
+    advCoresAll: "Все ядра (0–7)",
+    advGsFilter: "Скейлер Gamescope",
+    advGsAuto: "Авто",
+    advGsLinear: "Linear 32×4",
+    advGsNearest: "Nearest",
+    advGsFsr: "FSR",
+    advGsNis: "NIS",
+    advFloat: "DXVK Float Emulation (DX9)",
+    advPresent: "Vulkan Present Mode",
+    advLatency: "Max Frame Latency",
+    advThreads: "Потоки компиляции шейдеров",
+    advAsync: "DXVK Async / Sarek",
+    advLaa: "Large Address Aware (32-bit)",
+    advSteamRes: "Принудит. разрешение Steam",
+    advTurnipFix: "Turnip Cache-Coherent фикс",
+    advOn: "Вкл",
+    advOff: "Выкл",
+    advAuto: "Авто",
+    advResetManual: "Сбросить ручные в Авто",
     secLibrary: "Установленные игры",
     btnOptAll: "Оптимизировать все игры",
     btnRescan: "Обновить",
     noGames: "Установленные игры Steam не найдены.",
     okBadge: "OK",
-    secRules: "Автоправила при запуске",
+    secRules: "Автоправила и новые игры",
+    tAutoNew: "Автооптимизация новых игр",
+    tAutoNewDesc: "Автоматически отслеживает свежеустановленные игры Steam и сам настраивает Proton, FEX, DXVK, разрешение и эффекты",
     tAutoLaunch: "Автооптимизация при запуске",
-    tAutoLaunchDesc: "Автоматически подбирает DXVK/VKD3D, FEX и очищает тяжёлые слои перед стартом любой игры Steam",
+    tAutoLaunchDesc: "Подбирает DXVK/VKD3D, FEX и очищает тяжёлые слои перед каждым стартом игры (<25 мс)",
+    tSyncRes: "Принудительное разрешение в Steam",
+    tSyncResDesc: "Задаёт разрешение через Steam/Gamescope (работает даже для игр с бинарными конфигами, как FlatOut UC)",
     tBlockVela: "Блокировать Vela GPU без NPU",
-    tBlockVelaDesc: "Отключает GPU-фоллбэк Vela (SGSR3/Enhance) на чипах без NPU (на Adreno 640 это +100..180% FPS)",
+    tBlockVelaDesc: "Отключает GPU-фоллбэк Vela (SGSR3/Enhance) на чипах без NPU (+100..180% FPS на Adreno 640)",
     tBlockAparejo: "Убирать дубль MangoHud",
     tBlockAparejoDesc: "Блокирует второй слой libMangoHud.so от Aparejo поверх системного mangoapp",
     tLinearGs: "Линейный 32×4 скейлинг Gamescope",
     tLinearGsDesc: "Использует оптимизированный скейлер вместо тяжёлого двойного FSR в композиторе",
     tSyncProton: "Автовыбор лучшего Proton",
     tSyncProtonDesc: "На Adreno 640 автоматически ставит Proton 11 (DXVK 2.7.1 быстрее Sarek в 2.5×)",
-    appliedToast: (n) => `Применено (${n})`,
+    appliedToast: (n) => `Оптимизировано (${n} действ.)`,
     allDoneToast: (n) => `Оптимизировано игр: ${n}`,
-    restoredToast: "Настройки сброшены",
+    restoredToast: "Настройки и конфиг восстановлены",
     unitMhz: "МГц",
     unitGb: "ГБ",
 };
@@ -100,6 +155,9 @@ const STRINGS_EN = {
     title: "Game Auto-Optimizer",
     hwNoNpu: "no Vela NPU",
     hwHasNpu: "Vela NPU",
+    newGamesAutoOn: "Auto-Opt New Games: ON",
+    newGamesAutoOff: "Auto-Opt New Games: OFF",
+    recentAuto: (name) => `Auto-optimized new game: ${name}`,
     secLive: "Live Bottleneck Telemetry",
     lblGameGpu: "Game GPU",
     lblGsGpu: "Gamescope GPU",
@@ -108,12 +166,11 @@ const STRINGS_EN = {
     layerClean: "Clean",
     layerVela: "Vela GPU!",
     layerMh: "2x MangoHud",
-    secActiveGame: "Game Tuning",
+    secActiveGame: "Selected Game Tuning",
     runningTag: "RUNNING",
     conflictsNone: "No conflicts · optimal",
-    conflictsFound: (n) => `${n} bottleneck(s) found`,
-    lblProfile: "Profile",
-    lblRes: "Resolution",
+    lblProfile: "Performance Profile",
+    lblRes: "Render Resolution",
     modes: {
         auto: "Auto",
         performance: "Max FPS",
@@ -123,17 +180,54 @@ const STRINGS_EN = {
         off: "Off",
     },
     resAuto: "Auto",
-    btnApply: "Apply",
+    btnOptimizeThis: "Optimize This Game",
     btnApplying: "Applying...",
     btnRestore: "Restore",
+    btnOptShort: "Opt",
+    btnEffectsOpen: (n) => `In-Game Effects (${n})`,
+    btnEffectsNone: "In-Game Effects (no config yet)",
+    btnAdvanced: "Advanced Manual Settings",
+    cfgFileLbl: "Config:",
+    cfgBackupBadge: ".orig.bak saved",
+    cfgAutoOpt: "Auto",
+    cfgLivePrefix: "disk:",
+    btnResetEffects: "Reset All Effects to Auto",
+    btnApplyDrawer: "Apply Settings to Game",
+    advProton: "Proton / Runtime",
+    advFex: "FEX-Emu Profile",
+    advCores: "CPU Affinity",
+    advCoresBig: "Big+Prime (4–7)",
+    advCoresAll: "All Cores (0–7)",
+    advGsFilter: "Gamescope Scaler",
+    advGsAuto: "Auto",
+    advGsLinear: "Linear 32x4",
+    advGsNearest: "Nearest",
+    advGsFsr: "FSR",
+    advGsNis: "NIS",
+    advFloat: "DXVK Float Emulation (DX9)",
+    advPresent: "Vulkan Present Mode",
+    advLatency: "Max Frame Latency",
+    advThreads: "Shader Compiler Threads",
+    advAsync: "DXVK Async / Sarek",
+    advLaa: "Large Address Aware (32-bit)",
+    advSteamRes: "Steam Resolution Override",
+    advTurnipFix: "Turnip Cache-Coherent Fix",
+    advOn: "On",
+    advOff: "Off",
+    advAuto: "Auto",
+    advResetManual: "Reset Manual Overrides",
     secLibrary: "Installed Games",
     btnOptAll: "Optimize All Games",
     btnRescan: "Scan",
     noGames: "No installed Steam games found.",
     okBadge: "OK",
-    secRules: "Automatic Launch Rules",
+    secRules: "Automatic Rules & New Games",
+    tAutoNew: "Auto-Optimize New Games",
+    tAutoNewDesc: "Automatically detects newly installed Steam games in the background and tunes Proton, FEX, DXVK, resolution & effects",
     tAutoLaunch: "Auto-Optimize on Launch",
-    tAutoLaunchDesc: "Automatically applies optimal DXVK/VKD3D, FEX, and clean layers before every Steam game launch",
+    tAutoLaunchDesc: "Applies optimal DXVK/VKD3D, FEX, and clean layers before every Steam game launch (<25 ms)",
+    tSyncRes: "Steam Resolution Override",
+    tSyncResDesc: "Enforces render resolution via Steam/Gamescope (works even on games with binary display configs like FlatOut UC)",
     tBlockVela: "Block Vela GPU without NPU",
     tBlockVelaDesc: "Disables Vela SGSR3/Enhance GPU fallback on SoCs without NPU (+100..180% FPS on Adreno 640)",
     tBlockAparejo: "Block Duplicate MangoHud",
@@ -142,9 +236,9 @@ const STRINGS_EN = {
     tLinearGsDesc: "Uses the coalesced Adreno 640 Linear fast path instead of heavy double-upscale FSR",
     tSyncProton: "Auto-Select Best Proton",
     tSyncProtonDesc: "Picks Proton 11 (DXVK 2.7.1, 2.5x lower GPU load than Sarek) on Adreno 640 automatically",
-    appliedToast: (n) => `Applied (${n})`,
+    appliedToast: (n) => `Optimized (${n} action(s))`,
     allDoneToast: (n) => `Optimized ${n} game(s)`,
-    restoredToast: "Settings restored",
+    restoredToast: "Settings & original config restored",
     unitMhz: "MHz",
     unitGb: "GB",
 };
@@ -221,6 +315,58 @@ function MetricTile({ label, primary, secondary, accent }) {
     );
 }
 
+function OptionGroup({ label, options, value, onChange, disabled, cols = 3, accent = "#1a9fff", subtitle = "" }) {
+    return h(
+        "div",
+        { style: { display: "flex", flexDirection: "column", gap: "4px", marginBottom: "7px" } },
+        h(
+            "div",
+            { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" } },
+            h("div", { style: { fontSize: "11px", color: "#cbd5e1", fontWeight: 500 } }, label),
+            subtitle
+                ? h("div", { style: { fontSize: "10px", color: "#94a3b8", fontVariantNumeric: "tabular-nums" } }, subtitle)
+                : null
+        ),
+        h(
+            "div",
+            {
+                style: {
+                    display: "grid",
+                    gridTemplateColumns: `repeat(${cols}, 1fr)`,
+                    gap: "4px",
+                },
+            },
+            options.map((opt) => {
+                const active = String(value) === String(opt.value);
+                return h(
+                    DFL.DialogButton,
+                    {
+                        key: String(opt.value),
+                        disabled,
+                        onClick: () => onChange(opt.value),
+                        style: {
+                            minWidth: 0,
+                            padding: "5px 3px",
+                            fontSize: "10.5px",
+                            fontWeight: active ? 700 : 500,
+                            background: active ? accent : "rgba(255,255,255,0.08)",
+                            color: active ? "#07111e" : "#e2e8f0",
+                            borderRadius: "6px",
+                        },
+                    },
+                    opt.label
+                );
+            })
+        )
+    );
+}
+
+function cloneManual(m) {
+    const base = Object.assign({}, DEFAULT_MANUAL, m || {});
+    base.effects = Object.assign({}, (m && m.effects) || {});
+    return base;
+}
+
 function AutoOptPanel() {
     const isRu = detectIsRu();
     const T = isRu ? STRINGS_RU : STRINGS_EN;
@@ -230,6 +376,9 @@ function AutoOptPanel() {
     const [selectedAppid, setSelectedAppid] = SP_REACT.useState("");
     const [draftMode, setDraftMode] = SP_REACT.useState("auto");
     const [draftRes, setDraftRes] = SP_REACT.useState("auto");
+    const [draftManual, setDraftManual] = SP_REACT.useState(() => cloneManual(null));
+    const [showEffects, setShowEffects] = SP_REACT.useState(false);
+    const [showAdvanced, setShowAdvanced] = SP_REACT.useState(false);
     const [busy, setBusy] = SP_REACT.useState(false);
     const [notice, setNotice] = SP_REACT.useState("");
 
@@ -245,6 +394,7 @@ function AutoOptPanel() {
         setSelectedAppid(found.analysis.appid);
         setDraftMode(found.user_mode || "auto");
         setDraftRes(found.user_resolution || "auto");
+        setDraftManual(cloneManual(found.manual));
     }, []);
 
     const loadState = SP_REACT.useCallback(async (forceScan = false) => {
@@ -283,21 +433,46 @@ function AutoOptPanel() {
 
     const flashNotice = (msg) => {
         setNotice(msg);
-        window.setTimeout(() => setNotice((prev) => (prev === msg ? "" : prev)), 3200);
+        window.setTimeout(() => setNotice((prev) => (prev === msg ? "" : prev)), 3600);
     };
 
     const onSelectGame = (item) => {
         setSelectedAppid(item.analysis.appid);
         setDraftMode(item.user_mode || "auto");
         setDraftRes(item.user_resolution || "auto");
+        setDraftManual(cloneManual(item.manual));
     };
 
-    const onApplyGame = async (appid, mode, res) => {
+    const setManualField = (key, val) => {
+        setDraftManual((prev) => Object.assign({}, prev, { [key]: val }));
+    };
+
+    const setEffectField = (effectId, val) => {
+        setDraftManual((prev) => {
+            const nextEff = Object.assign({}, prev.effects || {});
+            if (val === "auto") {
+                delete nextEff[effectId];
+            } else {
+                nextEff[effectId] = String(val);
+            }
+            return Object.assign({}, prev, { effects: nextEff });
+        });
+    };
+
+    const onApplyGame = async (appid, mode, res, manualObj) => {
         setBusy(true);
         try {
-            const st = await callBackend("apply_game", String(appid), String(mode), String(res), true);
+            const st = await callBackend(
+                "apply_game",
+                String(appid),
+                String(mode),
+                String(res),
+                true,
+                manualObj || null
+            );
             if (st) {
                 setState(st);
+                syncSelectionFromState(st, String(appid));
                 const acts = st.last_result?.actions?.length || 1;
                 flashNotice(T.appliedToast(acts));
             }
@@ -312,8 +487,7 @@ function AutoOptPanel() {
             const st = await callBackend("restore_game", String(appid));
             if (st) {
                 setState(st);
-                setDraftMode("auto");
-                setDraftRes("auto");
+                syncSelectionFromState(st, String(appid));
                 flashNotice(T.restoredToast);
             }
         } finally {
@@ -327,6 +501,7 @@ function AutoOptPanel() {
             const st = await callBackend("apply_all");
             if (st) {
                 setState(st);
+                syncSelectionFromState(st, selectedAppid);
                 flashNotice(T.allDoneToast(st.last_result?.count ?? st.games?.length ?? 0));
             }
         } finally {
@@ -347,6 +522,7 @@ function AutoOptPanel() {
     const hw = state?.hardware || {};
     const cfg = state?.config || {};
     const games = state?.games || [];
+    const recentAuto = state?.recent_auto || [];
     const activeItem =
         games.find((g) => g.analysis.appid === selectedAppid) ||
         (running ? games.find((g) => g.analysis.appid === running.appid) : null) ||
@@ -354,7 +530,7 @@ function AutoOptPanel() {
         null;
 
     const modeKeys = ["auto", "performance", "balanced", "quality", "compatible", "off"];
-    const resChoices = ["auto", "1280x800", "1440x900", "1600x1000", "1920x1200"];
+    const resChoices = ["auto", "1280x800", "1440x900", "1600x1000", "1920x1200", "2560x1600"];
 
     const liveDot =
         live?.bottleneck === "vela_conflict"
@@ -370,11 +546,23 @@ function AutoOptPanel() {
         : T.layerClean;
     const layerAccent = live?.vela_active ? "#f87171" : live?.mangohud_layer ? "#fbbf24" : "#34d399";
 
+    const ig = activeItem?.ingame_config || null;
+    const igPoints = ig?.points || [];
+    const customEffectsCount = Object.keys(draftManual.effects || {}).length;
+    const isD3D9 = activeItem && (activeItem.analysis.api === "d3d9" || activeItem.analysis.api === "d3d8");
+
+    const protonOpts = [
+        { value: "auto", label: T.advAuto },
+        { value: "proton_11-arm64", label: "Proton 11" },
+        { value: "armada-proton", label: "Armada" },
+        { value: "native", label: "Native" },
+    ];
+
     return h(
         "div",
         { style: { display: "flex", flexDirection: "column", gap: "4px" } },
 
-        /* Hardware capability bar + flash notice */
+        /* Hardware capability bar + new-game auto badge + flash notice */
         h(
             DFL.PanelSection,
             null,
@@ -401,9 +589,34 @@ function AutoOptPanel() {
                     ),
                     h(
                         "div",
-                        { style: { fontSize: "11px", color: "#94a3b8" } },
-                        `${Object.keys(hw.protons || {}).join(" / ") || "Proton"} · ${Math.round((hw.ram_mb || 6144) / 1024)} GB RAM`
+                        { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" } },
+                        h(
+                            "span",
+                            { style: { fontSize: "10.5px", color: "#94a3b8" } },
+                            `${Object.keys(hw.protons || {}).join(" / ") || "Proton"} · ${Math.round((hw.ram_mb || 6144) / 1024)} GB`
+                        ),
+                        h(
+                            "span",
+                            {
+                                style: {
+                                    fontSize: "9.5px",
+                                    fontWeight: 700,
+                                    padding: "1px 5px",
+                                    borderRadius: "4px",
+                                    background: cfg.auto_optimize_new_games !== false ? "rgba(52,211,153,0.16)" : "rgba(148,163,184,0.16)",
+                                    color: cfg.auto_optimize_new_games !== false ? "#34d399" : "#94a3b8",
+                                },
+                            },
+                            cfg.auto_optimize_new_games !== false ? T.newGamesAutoOn : T.newGamesAutoOff
+                        )
                     ),
+                    recentAuto.length
+                        ? h(
+                              "div",
+                              { style: { fontSize: "10.5px", color: "#38bdf8", marginTop: "2px" } },
+                              T.recentAuto(recentAuto[0].name)
+                          )
+                        : null,
                     notice
                         ? h(
                               "div",
@@ -411,7 +624,7 @@ function AutoOptPanel() {
                                   style: {
                                       marginTop: "3px",
                                       fontSize: "11px",
-                                      fontWeight: 600,
+                                      fontWeight: 700,
                                       color: "#34d399",
                                   },
                               },
@@ -422,7 +635,7 @@ function AutoOptPanel() {
             )
         ),
 
-        /* Live Bottleneck Telemetry (shown whenever a game is running) */
+        /* Live Bottleneck Telemetry */
         live?.running
             ? h(
                   DFL.PanelSection,
@@ -584,13 +797,7 @@ function AutoOptPanel() {
                                 )
                               : h(
                                     "div",
-                                    {
-                                        style: {
-                                            fontSize: "11px",
-                                            fontWeight: 600,
-                                            color: "#34d399",
-                                        },
-                                    },
+                                    { style: { fontSize: "11px", fontWeight: 600, color: "#34d399" } },
                                     T.conflictsNone
                                 ),
                           h(
@@ -599,7 +806,7 @@ function AutoOptPanel() {
                                   style: {
                                       fontSize: "11px",
                                       color: "#cbd5e1",
-                                      paddingTop: "2px",
+                                      paddingTop: "3px",
                                       borderTop: "1px solid rgba(255,255,255,0.08)",
                                   },
                               },
@@ -677,28 +884,29 @@ function AutoOptPanel() {
                       )
                   ),
 
-                  /* Apply / Restore buttons */
+                  /* Prominent Per-Game Optimize / Restore Action Bar */
                   h(
                       DFL.PanelSectionRow,
                       null,
                       h(
                           "div",
-                          { style: { display: "grid", gridTemplateColumns: "2fr 1fr", gap: "6px", marginTop: "2px" } },
+                          { style: { display: "grid", gridTemplateColumns: "2.4fr 1fr", gap: "6px", marginTop: "2px" } },
                           h(
                               DFL.DialogButton,
                               {
                                   disabled: busy,
-                                  onClick: () => onApplyGame(activeItem.analysis.appid, draftMode, draftRes),
+                                  onClick: () => onApplyGame(activeItem.analysis.appid, draftMode, draftRes, draftManual),
                                   style: {
                                       minWidth: 0,
-                                      padding: "8px 6px",
+                                      padding: "9px 6px",
                                       fontSize: "12px",
                                       fontWeight: 700,
                                       background: "#22c55e",
                                       color: "#052e16",
+                                      borderRadius: "7px",
                                   },
                               },
-                              busy ? T.btnApplying : T.btnApply
+                              busy ? T.btnApplying : T.btnOptimizeThis
                           ),
                           h(
                               DFL.DialogButton,
@@ -707,21 +915,414 @@ function AutoOptPanel() {
                                   onClick: () => onRestoreGame(activeItem.analysis.appid),
                                   style: {
                                       minWidth: 0,
-                                      padding: "8px 6px",
-                                      fontSize: "12px",
+                                      padding: "9px 6px",
+                                      fontSize: "11.5px",
                                       fontWeight: 600,
                                       background: "rgba(255,255,255,0.1)",
                                       color: "#e2e8f0",
+                                      borderRadius: "7px",
                                   },
                               },
                               T.btnRestore
                           )
                       )
+                  ),
+
+                  /* Collapsible In-Game Graphics Effects (NVIDIA-Style Config Interaction Points) */
+                  h(
+                      DFL.PanelSectionRow,
+                      null,
+                      h(
+                          DFL.DialogButton,
+                          {
+                              onClick: () => setShowEffects((v) => !v),
+                              style: {
+                                  width: "100%",
+                                  textAlign: "left",
+                                  padding: "7px 9px",
+                                  fontSize: "11.5px",
+                                  fontWeight: 600,
+                                  background: showEffects ? "rgba(56,189,248,0.16)" : "rgba(255,255,255,0.06)",
+                                  border: showEffects ? "1px solid rgba(56,189,248,0.45)" : "1px solid rgba(255,255,255,0.08)",
+                                  borderRadius: "7px",
+                                  color: "#f8fafc",
+                                  display: "flex",
+                                  alignItems: "center",
+                                  justifyContent: "space-between",
+                              },
+                          },
+                          h(
+                              "span",
+                              null,
+                              ig?.found
+                                  ? `${T.btnEffectsOpen(igPoints.length)}${customEffectsCount ? ` · ${customEffectsCount}*` : ""}`
+                                  : T.btnEffectsNone
+                          ),
+                          h("span", { style: { fontSize: "11px", color: "#94a3b8" } }, showEffects ? "▲" : "▼")
+                      ),
+                      showEffects
+                          ? h(
+                                "div",
+                                {
+                                    style: {
+                                        marginTop: "6px",
+                                        padding: "8px 9px",
+                                        borderRadius: "8px",
+                                        background: "rgba(15,23,42,0.55)",
+                                        border: "1px solid rgba(255,255,255,0.09)",
+                                        display: "flex",
+                                        flexDirection: "column",
+                                        gap: "4px",
+                                    },
+                                },
+                                ig?.found
+                                    ? h(
+                                          SP_REACT.Fragment,
+                                          null,
+                                          h(
+                                              "div",
+                                              {
+                                                  style: {
+                                                      display: "flex",
+                                                      alignItems: "center",
+                                                      justifyContent: "space-between",
+                                                      gap: "6px",
+                                                      marginBottom: "4px",
+                                                      paddingBottom: "5px",
+                                                      borderBottom: "1px solid rgba(255,255,255,0.08)",
+                                                  },
+                                              },
+                                              h(
+                                                  "div",
+                                                  {
+                                                      style: {
+                                                          fontSize: "10.5px",
+                                                          color: "#94a3b8",
+                                                          overflow: "hidden",
+                                                          textOverflow: "ellipsis",
+                                                          whiteSpace: "nowrap",
+                                                      },
+                                                  },
+                                                  `${T.cfgFileLbl} ${ig.file_short}`
+                                              ),
+                                              ig.has_backup
+                                                  ? h(
+                                                        "span",
+                                                        {
+                                                            style: {
+                                                                fontSize: "9.5px",
+                                                                fontWeight: 600,
+                                                                padding: "1px 5px",
+                                                                borderRadius: "4px",
+                                                                background: "rgba(52,211,153,0.16)",
+                                                                color: "#34d399",
+                                                                flexShrink: 0,
+                                                            },
+                                                        },
+                                                        T.cfgBackupBadge
+                                                    )
+                                                  : null
+                                          ),
+                                          igPoints.map((pt) => {
+                                              const effSel = (draftManual.effects || {})[pt.id] || "auto";
+                                              const opts = [
+                                                  { value: "auto", label: T.cfgAutoOpt },
+                                                  ...(pt.options || []).map((o) => ({
+                                                      value: o.value,
+                                                      label: isRu ? o.label_ru : o.label_en,
+                                                  })),
+                                              ];
+                                              const curOpt = (pt.options || []).find((o) => String(o.value) === String(pt.current));
+                                              const curLbl = curOpt ? (isRu ? curOpt.label_ru : curOpt.label_en) : pt.current;
+                                              return h(OptionGroup, {
+                                                  key: pt.id,
+                                                  label: isRu ? pt.label_ru : pt.label_en,
+                                                  subtitle: `${T.cfgLivePrefix} ${curLbl}`,
+                                                  options: opts,
+                                                  value: effSel,
+                                                  disabled: busy,
+                                                  cols: Math.min(4, opts.length),
+                                                  accent: "#38bdf8",
+                                                  onChange: (v) => setEffectField(pt.id, v),
+                                              });
+                                          }),
+                                          h(
+                                              "div",
+                                              { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: "5px", marginTop: "2px" } },
+                                              h(
+                                                  DFL.DialogButton,
+                                                  {
+                                                      disabled: busy,
+                                                      onClick: () => setManualField("effects", {}),
+                                                      style: {
+                                                          minWidth: 0,
+                                                          padding: "6px 4px",
+                                                          fontSize: "10.5px",
+                                                          background: "rgba(255,255,255,0.08)",
+                                                          color: "#cbd5e1",
+                                                      },
+                                                  },
+                                                  T.btnResetEffects
+                                              ),
+                                              h(
+                                                  DFL.DialogButton,
+                                                  {
+                                                      disabled: busy,
+                                                      onClick: () => onApplyGame(activeItem.analysis.appid, draftMode, draftRes, draftManual),
+                                                      style: {
+                                                          minWidth: 0,
+                                                          padding: "6px 4px",
+                                                          fontSize: "10.5px",
+                                                          fontWeight: 700,
+                                                          background: "#22c55e",
+                                                          color: "#052e16",
+                                                      },
+                                                  },
+                                                  T.btnApplyDrawer
+                                              )
+                                          )
+                                      )
+                                    : h(
+                                          "div",
+                                          { style: { fontSize: "11px", color: "#94a3b8", lineHeight: 1.35 } },
+                                          isRu ? (ig?.hint_ru || "") : (ig?.hint_en || "")
+                                      )
+                            )
+                          : null
+                  ),
+
+                  /* Collapsible Advanced Manual Settings */
+                  h(
+                      DFL.PanelSectionRow,
+                      null,
+                      h(
+                          DFL.DialogButton,
+                          {
+                              onClick: () => setShowAdvanced((v) => !v),
+                              style: {
+                                  width: "100%",
+                                  textAlign: "left",
+                                  padding: "7px 9px",
+                                  fontSize: "11.5px",
+                                  fontWeight: 600,
+                                  background: showAdvanced ? "rgba(26,159,255,0.16)" : "rgba(255,255,255,0.06)",
+                                  border: showAdvanced ? "1px solid rgba(26,159,255,0.45)" : "1px solid rgba(255,255,255,0.08)",
+                                  borderRadius: "7px",
+                                  color: "#f8fafc",
+                                  display: "flex",
+                                  alignItems: "center",
+                                  justifyContent: "space-between",
+                              },
+                          },
+                          h("span", null, T.btnAdvanced),
+                          h("span", { style: { fontSize: "11px", color: "#94a3b8" } }, showAdvanced ? "▲" : "▼")
+                      ),
+                      showAdvanced
+                          ? h(
+                                "div",
+                                {
+                                    style: {
+                                        marginTop: "6px",
+                                        padding: "8px 9px",
+                                        borderRadius: "8px",
+                                        background: "rgba(15,23,42,0.55)",
+                                        border: "1px solid rgba(255,255,255,0.09)",
+                                        display: "flex",
+                                        flexDirection: "column",
+                                    },
+                                },
+                                h(OptionGroup, {
+                                    label: T.advProton,
+                                    options: protonOpts,
+                                    value: draftManual.compat_tool,
+                                    disabled: busy,
+                                    cols: 2,
+                                    onChange: (v) => setManualField("compat_tool", v),
+                                }),
+                                h(OptionGroup, {
+                                    label: T.advFex,
+                                    options: [
+                                        { value: "auto", label: T.advAuto },
+                                        { value: "fast", label: "Fast" },
+                                        { value: "default", label: "Default" },
+                                        { value: "compatible", label: "Compat" },
+                                    ],
+                                    value: draftManual.fex_profile,
+                                    disabled: busy,
+                                    cols: 4,
+                                    onChange: (v) => setManualField("fex_profile", v),
+                                }),
+                                h(OptionGroup, {
+                                    label: T.advCores,
+                                    options: [
+                                        { value: "big", label: T.advCoresBig },
+                                        { value: "all", label: T.advCoresAll },
+                                    ],
+                                    value: draftManual.cores,
+                                    disabled: busy,
+                                    cols: 2,
+                                    onChange: (v) => setManualField("cores", v),
+                                }),
+                                h(OptionGroup, {
+                                    label: T.advGsFilter,
+                                    options: [
+                                        { value: -1, label: T.advGsAuto },
+                                        { value: 0, label: T.advGsLinear },
+                                        { value: 1, label: T.advGsNearest },
+                                        { value: 2, label: T.advGsFsr },
+                                        { value: 3, label: T.advGsNis },
+                                    ],
+                                    value: draftManual.gs_filter,
+                                    disabled: busy,
+                                    cols: 3,
+                                    onChange: (v) => setManualField("gs_filter", Number(v)),
+                                }),
+                                isD3D9
+                                    ? h(OptionGroup, {
+                                          label: T.advFloat,
+                                          options: [
+                                              { value: "auto", label: T.advAuto },
+                                              { value: "Strict", label: "Strict" },
+                                              { value: "True", label: "True" },
+                                              { value: "False", label: "False" },
+                                          ],
+                                          value: draftManual.dxvk_float_emulation,
+                                          disabled: busy,
+                                          cols: 4,
+                                          onChange: (v) => setManualField("dxvk_float_emulation", v),
+                                      })
+                                    : null,
+                                h(OptionGroup, {
+                                    label: T.advPresent,
+                                    options: [
+                                        { value: "auto", label: T.advAuto },
+                                        { value: "mailbox", label: "mailbox" },
+                                        { value: "fifo", label: "fifo" },
+                                        { value: "immediate", label: "immed." },
+                                    ],
+                                    value: draftManual.present_mode,
+                                    disabled: busy,
+                                    cols: 4,
+                                    onChange: (v) => setManualField("present_mode", v),
+                                }),
+                                h(OptionGroup, {
+                                    label: T.advLatency,
+                                    options: [
+                                        { value: 0, label: T.advAuto },
+                                        { value: 1, label: "1" },
+                                        { value: 2, label: "2" },
+                                        { value: 3, label: "3" },
+                                    ],
+                                    value: draftManual.max_frame_latency,
+                                    disabled: busy,
+                                    cols: 4,
+                                    onChange: (v) => setManualField("max_frame_latency", Number(v)),
+                                }),
+                                h(OptionGroup, {
+                                    label: T.advThreads,
+                                    options: [
+                                        { value: 0, label: T.advAuto },
+                                        { value: 2, label: "2" },
+                                        { value: 3, label: "3" },
+                                        { value: 4, label: "4" },
+                                    ],
+                                    value: draftManual.compiler_threads,
+                                    disabled: busy,
+                                    cols: 4,
+                                    onChange: (v) => setManualField("compiler_threads", Number(v)),
+                                }),
+                                h(OptionGroup, {
+                                    label: T.advAsync,
+                                    options: [
+                                        { value: "auto", label: T.advAuto },
+                                        { value: "on", label: T.advOn },
+                                        { value: "off", label: T.advOff },
+                                    ],
+                                    value: draftManual.dxvk_async,
+                                    disabled: busy,
+                                    cols: 3,
+                                    onChange: (v) => setManualField("dxvk_async", v),
+                                }),
+                                h(OptionGroup, {
+                                    label: T.advLaa,
+                                    options: [
+                                        { value: "auto", label: T.advAuto },
+                                        { value: "on", label: T.advOn },
+                                        { value: "off", label: T.advOff },
+                                    ],
+                                    value: draftManual.large_address_aware,
+                                    disabled: busy,
+                                    cols: 3,
+                                    onChange: (v) => setManualField("large_address_aware", v),
+                                }),
+                                h(OptionGroup, {
+                                    label: T.advSteamRes,
+                                    options: [
+                                        { value: "auto", label: T.advAuto },
+                                        { value: "on", label: T.advOn },
+                                        { value: "off", label: T.advOff },
+                                    ],
+                                    value: draftManual.steam_res_override,
+                                    disabled: busy,
+                                    cols: 3,
+                                    onChange: (v) => setManualField("steam_res_override", v),
+                                }),
+                                h(OptionGroup, {
+                                    label: T.advTurnipFix,
+                                    options: [
+                                        { value: "true", label: T.advOn },
+                                        { value: "false", label: T.advOff },
+                                    ],
+                                    value: String(Boolean(draftManual.turnip_cache_fix)),
+                                    disabled: busy,
+                                    cols: 2,
+                                    onChange: (v) => setManualField("turnip_cache_fix", v === "true"),
+                                }),
+                                h(
+                                    "div",
+                                    { style: { display: "grid", gridTemplateColumns: "1fr 1.2fr", gap: "5px", marginTop: "2px" } },
+                                    h(
+                                        DFL.DialogButton,
+                                        {
+                                            disabled: busy,
+                                            onClick: () =>
+                                                setDraftManual((prev) =>
+                                                    Object.assign({}, DEFAULT_MANUAL, { effects: prev.effects || {} })
+                                                ),
+                                            style: {
+                                                minWidth: 0,
+                                                padding: "6px 4px",
+                                                fontSize: "10.5px",
+                                                background: "rgba(255,255,255,0.08)",
+                                                color: "#cbd5e1",
+                                            },
+                                        },
+                                        T.advResetManual
+                                    ),
+                                    h(
+                                        DFL.DialogButton,
+                                        {
+                                            disabled: busy,
+                                            onClick: () => onApplyGame(activeItem.analysis.appid, draftMode, draftRes, draftManual),
+                                            style: {
+                                                minWidth: 0,
+                                                padding: "6px 4px",
+                                                fontSize: "10.5px",
+                                                fontWeight: 700,
+                                                background: "#22c55e",
+                                                color: "#052e16",
+                                            },
+                                        },
+                                        T.btnApplyDrawer
+                                    )
+                                )
+                            )
+                          : null
                   )
               )
             : null,
 
-        /* Installed Games Library */
+        /* Installed Games Library (with 1-tap individual Optimize button per row!) */
         h(
             DFL.PanelSection,
             { title: T.secLibrary },
@@ -768,63 +1369,94 @@ function AutoOptPanel() {
                 ? games.map((item) => {
                       const sel = activeItem && item.analysis.appid === activeItem.analysis.appid;
                       const cCount = item.analysis.conflicts?.length || 0;
+                      const hasCfg = Boolean(item.ingame_config?.found);
                       return h(
                           DFL.PanelSectionRow,
                           { key: item.analysis.appid },
                           h(
-                              DFL.DialogButton,
-                              {
-                                  onClick: () => onSelectGame(item),
-                                  style: {
-                                      width: "100%",
-                                      textAlign: "left",
-                                      padding: "7px 9px",
-                                      background: sel ? "rgba(26,159,255,0.18)" : "rgba(255,255,255,0.05)",
-                                      border: sel ? "1px solid rgba(56,189,248,0.6)" : "1px solid rgba(255,255,255,0.07)",
-                                      borderRadius: "7px",
-                                      color: "#f8fafc",
-                                  },
-                              },
+                              "div",
+                              { style: { display: "flex", alignItems: "stretch", gap: "5px", width: "100%" } },
                               h(
-                                  "div",
-                                  { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" } },
+                                  DFL.DialogButton,
+                                  {
+                                      onClick: () => onSelectGame(item),
+                                      style: {
+                                          flex: 1,
+                                          minWidth: 0,
+                                          textAlign: "left",
+                                          padding: "7px 8px",
+                                          background: sel ? "rgba(26,159,255,0.18)" : "rgba(255,255,255,0.05)",
+                                          border: sel ? "1px solid rgba(56,189,248,0.6)" : "1px solid rgba(255,255,255,0.07)",
+                                          borderRadius: "7px",
+                                          color: "#f8fafc",
+                                      },
+                                  },
                                   h(
                                       "div",
-                                      { style: { minWidth: 0, flex: 1 } },
+                                      { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "5px" } },
                                       h(
                                           "div",
-                                          {
-                                              style: {
-                                                  fontSize: "12px",
-                                                  fontWeight: 600,
-                                                  overflow: "hidden",
-                                                  textOverflow: "ellipsis",
-                                                  whiteSpace: "nowrap",
+                                          { style: { minWidth: 0, flex: 1 } },
+                                          h(
+                                              "div",
+                                              {
+                                                  style: {
+                                                      fontSize: "11.5px",
+                                                      fontWeight: 600,
+                                                      overflow: "hidden",
+                                                      textOverflow: "ellipsis",
+                                                      whiteSpace: "nowrap",
+                                                  },
                                               },
-                                          },
-                                          item.analysis.name
+                                              item.analysis.name
+                                          ),
+                                          h(
+                                              "div",
+                                              { style: { fontSize: "10px", color: "#94a3b8" } },
+                                              `${String(item.analysis.api || "").toUpperCase()} · ${item.plan.resolution}${hasCfg ? " · CFG" : ""}`
+                                          )
                                       ),
                                       h(
-                                          "div",
-                                          { style: { fontSize: "10.5px", color: "#94a3b8" } },
-                                          `${String(item.analysis.api || "").toUpperCase()} · ${item.plan.resolution} · ${T.modes[item.user_mode] || item.user_mode}`
-                                      )
-                                  ),
-                                  h(
-                                      "span",
-                                      {
-                                          style: {
-                                              fontSize: "10.5px",
-                                              fontWeight: 700,
-                                              padding: "2px 6px",
-                                              borderRadius: "5px",
-                                              background: cCount > 0 ? "rgba(248,113,113,0.22)" : "rgba(52,211,153,0.18)",
-                                              color: cCount > 0 ? "#fca5a5" : "#34d399",
-                                              flexShrink: 0,
+                                          "span",
+                                          {
+                                              style: {
+                                                  fontSize: "10px",
+                                                  fontWeight: 700,
+                                                  padding: "2px 5px",
+                                                  borderRadius: "5px",
+                                                  background: cCount > 0 ? "rgba(248,113,113,0.22)" : "rgba(52,211,153,0.18)",
+                                                  color: cCount > 0 ? "#fca5a5" : "#34d399",
+                                                  flexShrink: 0,
+                                              },
                                           },
-                                      },
-                                      cCount > 0 ? `! ${cCount}` : T.okBadge
+                                          cCount > 0 ? `! ${cCount}` : T.okBadge
+                                      )
                                   )
+                              ),
+                              h(
+                                  DFL.DialogButton,
+                                  {
+                                      disabled: busy,
+                                      onClick: () =>
+                                          onApplyGame(
+                                              item.analysis.appid,
+                                              item.user_mode || "auto",
+                                              item.user_resolution || "auto",
+                                              item.manual || null
+                                          ),
+                                      style: {
+                                          minWidth: "46px",
+                                          padding: "6px 7px",
+                                          fontSize: "11px",
+                                          fontWeight: 700,
+                                          background: "rgba(34,197,94,0.2)",
+                                          border: "1px solid rgba(52,211,153,0.45)",
+                                          borderRadius: "7px",
+                                          color: "#4ade80",
+                                          flexShrink: 0,
+                                      },
+                                  },
+                                  T.btnOptShort
                               )
                           )
                       );
@@ -844,11 +1476,33 @@ function AutoOptPanel() {
                 DFL.PanelSectionRow,
                 null,
                 h(DFL.ToggleField, {
+                    label: T.tAutoNew,
+                    description: T.tAutoNewDesc,
+                    checked: Boolean(cfg.auto_optimize_new_games ?? true),
+                    disabled: busy,
+                    onChange: (v) => onToggleRule("auto_optimize_new_games", v),
+                })
+            ),
+            h(
+                DFL.PanelSectionRow,
+                null,
+                h(DFL.ToggleField, {
                     label: T.tAutoLaunch,
                     description: T.tAutoLaunchDesc,
                     checked: Boolean(cfg.auto_on_launch ?? true),
                     disabled: busy,
                     onChange: (v) => onToggleRule("auto_on_launch", v),
+                })
+            ),
+            h(
+                DFL.PanelSectionRow,
+                null,
+                h(DFL.ToggleField, {
+                    label: T.tSyncRes,
+                    description: T.tSyncResDesc,
+                    checked: Boolean(cfg.sync_steam_resolution ?? true),
+                    disabled: busy,
+                    onChange: (v) => onToggleRule("sync_steam_resolution", v),
                 })
             ),
             h(
