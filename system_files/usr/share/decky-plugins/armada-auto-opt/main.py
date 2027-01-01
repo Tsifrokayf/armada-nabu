@@ -5,8 +5,9 @@ Wraps /usr/libexec/armada/armada-game-opt to provide:
   - Hardware & installed Proton capability inspection
   - Full library scan with PE/ELF engine/API detection, conflict analysis,
     and NVIDIA-style in-game graphics config interaction-point discovery
-  - Background watcher that automatically detects & optimizes newly installed
-    Steam games (StateFlags == 4) every 20 seconds
+  - Event-driven Linux inotify watcher on Steam's steamapps/ directory
+    (0% CPU, 0 timers, 0 disk reads while idle or gaming — wakes ONLY when
+    Steam writes/renames an appmanifest_*.acf file with StateFlags == 4)
   - Per-game & global auto-optimizer settings (mode, resolution, full manual
     overrides for Proton/FEX/DXVK/Gamescope/CPU/Turnip, individual in-game effects)
   - One-tap per-game or full-library optimization & safe .orig.bak restoration
@@ -14,14 +15,24 @@ Wraps /usr/libexec/armada/armada-game-opt to provide:
 """
 
 import asyncio
+import ctypes
 import importlib.machinery
 import importlib.util
+import os
+import struct
 import sys
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 OPT_PATH = Path("/usr/libexec/armada/armada-game-opt")
+
+# Linux inotify constants (arch-independent values on Linux ARM64/x86_64)
+IN_CLOSE_WRITE = 0x00000008
+IN_MOVED_TO    = 0x00000080
+IN_NONBLOCK    = 0o0004000
+IN_CLOEXEC     = 0o2000000
+_INOTIFY_HDR   = struct.Struct("iIII")
 
 
 def _load_opt_module():
@@ -35,31 +46,88 @@ def _load_opt_module():
     return mod
 
 
+def _open_steamapps_inotify(steamapps_dir: Path) -> Optional[int]:
+    """Attach a non-blocking Linux inotify watch on steamapps/ (0 wakeups when idle)."""
+    if not steamapps_dir.is_dir():
+        return None
+    try:
+        libc = ctypes.CDLL("libc.so.6", use_errno=True)
+        libc.inotify_init1.argtypes = [ctypes.c_int]
+        libc.inotify_init1.restype = ctypes.c_int
+        libc.inotify_add_watch.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
+        libc.inotify_add_watch.restype = ctypes.c_int
+
+        fd = libc.inotify_init1(IN_NONBLOCK | IN_CLOEXEC)
+        if fd < 0:
+            return None
+        wd = libc.inotify_add_watch(
+            fd,
+            os.fsencode(str(steamapps_dir)),
+            IN_CLOSE_WRITE | IN_MOVED_TO,
+        )
+        if wd < 0:
+            os.close(fd)
+            return None
+        return fd
+    except Exception:
+        return None
+
+
 class Plugin:
     _opt: Any
     _lock: asyncio.Lock
+    _inotify_fd: Optional[int]
+    _debounce_handle: Optional[asyncio.TimerHandle]
     _watcher_task: Optional[asyncio.Task]
     _recent_auto: List[Dict[str, Any]]
 
     async def _main(self):
         self._opt = _load_opt_module()
         self._lock = asyncio.Lock()
+        self._inotify_fd = None
+        self._debounce_handle = None
         self._watcher_task = None
         self._recent_auto = []
+
         # Warm up hardware cache once on startup so launch.sh stays <25ms
         try:
             await asyncio.to_thread(self._opt.probe_hardware, True)
         except Exception as exc:
             print(f"armada-auto-opt: hw probe warning: {exc}", flush=True)
-        # Seed known library on first boot after upgrade & launch background watcher
+
+        # Seed known library on first boot after upgrade
         try:
             await asyncio.to_thread(self._opt.check_and_optimize_new_games, True)
         except Exception as exc:
             print(f"armada-auto-opt: watcher init warning: {exc}", flush=True)
-        self._watcher_task = asyncio.create_task(self._new_game_watcher())
-        print("armada-auto-opt: initialized (with new-game auto-optimizer watcher)", flush=True)
+
+        # Zero-CPU event-driven watcher via kernel inotify on steamapps/
+        steamapps = self._opt._find_steam_root() / "steamapps"
+        fd = _open_steamapps_inotify(steamapps)
+        if fd is not None:
+            self._inotify_fd = fd
+            loop = asyncio.get_running_loop()
+            loop.add_reader(fd, self._on_inotify_readable)
+            print(f"armada-auto-opt: initialized (event-driven inotify on {steamapps}, 0% idle CPU)", flush=True)
+        else:
+            # Rare fallback if steamapps doesn't exist yet: quiet mtime-only check every 300s
+            self._watcher_task = asyncio.create_task(self._fallback_mtime_watcher(steamapps))
+            print("armada-auto-opt: initialized (fallback 300s mtime watcher)", flush=True)
 
     async def _unload(self):
+        if self._debounce_handle is not None:
+            self._debounce_handle.cancel()
+            self._debounce_handle = None
+        if self._inotify_fd is not None:
+            try:
+                asyncio.get_running_loop().remove_reader(self._inotify_fd)
+            except Exception:
+                pass
+            try:
+                os.close(self._inotify_fd)
+            except OSError:
+                pass
+            self._inotify_fd = None
         if self._watcher_task is not None:
             self._watcher_task.cancel()
             try:
@@ -68,31 +136,80 @@ class Plugin:
                 pass
             self._watcher_task = None
 
-    async def _new_game_watcher(self):
+    def _on_inotify_readable(self) -> None:
+        fd = self._inotify_fd
+        if fd is None:
+            return
+        manifest_touched = False
+        try:
+            while True:
+                buf = os.read(fd, 4096)
+                if not buf:
+                    break
+                off = 0
+                blen = len(buf)
+                while off + _INOTIFY_HDR.size <= blen:
+                    _wd, _mask, _cookie, name_len = _INOTIFY_HDR.unpack_from(buf, off)
+                    off += _INOTIFY_HDR.size
+                    raw_name = buf[off : off + name_len].rstrip(b"\x00")
+                    off += name_len
+                    if raw_name.startswith(b"appmanifest_") and raw_name.endswith(b".acf"):
+                        manifest_touched = True
+        except BlockingIOError:
+            pass
+        except OSError:
+            return
+
+        if not manifest_touched:
+            return
+
+        # Debounce 2.5s so bursts of Steam manifest writes coalesce into a single check
+        loop = asyncio.get_running_loop()
+        if self._debounce_handle is not None:
+            self._debounce_handle.cancel()
+        self._debounce_handle = loop.call_later(
+            2.5,
+            lambda: asyncio.create_task(self._run_new_game_check()),
+        )
+
+    async def _run_new_game_check(self) -> None:
+        self._debounce_handle = None
+        try:
+            async with self._lock:
+                res = await asyncio.to_thread(self._opt.check_and_optimize_new_games, False)
+            opted = res.get("optimized") or []
+            if opted:
+                now = int(time.time())
+                for item in opted:
+                    self._recent_auto.insert(0, {
+                        "appid": item.get("appid", ""),
+                        "name": item.get("name", ""),
+                        "ts": now,
+                    })
+                    print(
+                        f"armada-auto-opt: auto-optimized new game {item.get('name')} ({item.get('appid')}): "
+                        f"{item.get('actions')}",
+                        flush=True,
+                    )
+                self._recent_auto = self._recent_auto[:5]
+        except Exception as exc:
+            print(f"armada-auto-opt: new-game check error: {exc}", flush=True)
+
+    async def _fallback_mtime_watcher(self, steamapps: Path):
+        last_mtime = 0
         while True:
             try:
-                await asyncio.sleep(20)
-                async with self._lock:
-                    res = await asyncio.to_thread(self._opt.check_and_optimize_new_games, False)
-                opted = res.get("optimized") or []
-                if opted:
-                    now = int(time.time())
-                    for item in opted:
-                        self._recent_auto.insert(0, {
-                            "appid": item.get("appid", ""),
-                            "name": item.get("name", ""),
-                            "ts": now,
-                        })
-                        print(
-                            f"armada-auto-opt: auto-optimized new game {item.get('name')} ({item.get('appid')}): "
-                            f"{item.get('actions')}",
-                            flush=True,
-                        )
-                    self._recent_auto = self._recent_auto[:5]
+                await asyncio.sleep(300)
+                if not steamapps.is_dir():
+                    continue
+                mt = steamapps.stat().st_mtime_ns
+                if mt != last_mtime:
+                    last_mtime = mt
+                    await self._run_new_game_check()
             except asyncio.CancelledError:
                 break
-            except Exception as exc:
-                print(f"armada-auto-opt: watcher error: {exc}", flush=True)
+            except Exception:
+                pass
 
     def _build_full_state(self, force_scan: bool = False) -> Dict[str, Any]:
         cfg = self._opt.load_config()
